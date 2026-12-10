@@ -1,0 +1,23 @@
+# Local environments and generated files
+**/.venv/
+**/__pycache__/
+**/.ruff_cache/
+*.pyc
+*.log
+.env
+.env.*
+
+# Download separately; do not upload model weights or runtime binaries
+/models/
+/AI_Robot_Control/runtime/*
+!/AI_Robot_Control/runtime/README.md
+*.gguf
+*.zip
+*.exe
+*.dll
+
+# Personal scores, test outputs and local implementation notes
+*.jsonl
+/qwen_test/*.json
+/qwen_test/*.png
+/AI_Robot_Control/docs/superpowers/
