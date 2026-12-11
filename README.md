@@ -92,6 +92,11 @@ Manual controls and MCP can run without the model or runtime:
   may take up to its 90-second timeout to return.
 - Scores are saved locally in `mission_results.jsonl`, excluded from Git.
 
+Mission history includes typed instructions and model answers. Logs, screenshots,
+local environments, model weights and runtime binaries are also excluded from Git.
+Share the tracked source files rather than a ZIP of your local workspace, and
+inspect any logs or screenshots before publishing them separately.
+
 Core AI instruction: perform only the user's requested action, then stop.
 Never pursue the goal independently. Ask for clarification if the command is
 unclear. This prompt rule does not guarantee perfect model compliance.

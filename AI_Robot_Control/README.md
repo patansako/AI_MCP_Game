@@ -5,12 +5,13 @@ or through eight MCP tools. The local command field uses Qwen3.5-4B Q4_K_M with
 a standalone llama.cpp runner. LM Studio is not used. No OpenAI API key or cloud model is required for local control.
 The optional ChatGPT connection described below is separate from local Qwen.
 
-## Run on this machine
+## Run
 
-The virtual environment is already created. From PowerShell:
+After following the setup instructions in the repository root README, run
+these commands from the repository root in PowerShell:
 
 ```powershell
-cd C:\Users\ROMAN\Desktop\experiment_chatgpt\AI_Robot_Control
+cd AI_Robot_Control
 .\.venv\Scripts\python.exe app.py
 ```
 
@@ -133,7 +134,7 @@ The current virtual environment deliberately reuses installed packages, without
 downloads or upgrades:
 
 ```powershell
-& 'C:\Users\ROMAN\AppData\Local\Programs\Python\Python313\python.exe' -m venv --system-site-packages .venv
+py -3 -m venv --system-site-packages .venv
 .\.venv\Scripts\python.exe -c "import importlib.metadata as m; print(m.version('mcp'))"
 ```
 
