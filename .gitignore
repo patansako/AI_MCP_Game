@@ -15,9 +15,11 @@
 *.zip
 *.exe
 *.dll
+/dist/
 
 # Personal scores, test outputs and local implementation notes
 *.jsonl
 /qwen_test/*.json
 /qwen_test/*.png
 /AI_Robot_Control/docs/superpowers/
+/docs/superpowers/

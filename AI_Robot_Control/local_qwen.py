@@ -1,6 +1,8 @@
 """Local model startup and a bounded tool loop; never accesses Tk widgets."""
 
 import asyncio
+from copy import deepcopy
+from concurrent.futures import Future
 from contextlib import suppress
 import json
 from pathlib import Path
@@ -11,14 +13,19 @@ import time
 import urllib.error
 import urllib.request
 
+from mcp.server.mcpserver.exceptions import ToolError
+
+from civil import CIVIL_PROFILE
 from mcp_server import command_source
+from model_settings import file_identity, inspect_model, fingerprint_model, INFERENCE_SETTINGS, SETTINGS
 
 API = "http://127.0.0.1:8081"
 MODEL_FILE = "Qwen3.5-4B-Q4_K_M.gguf"
 BASE = Path(__file__).resolve().parent
 SERVER = BASE / "runtime/llama-server.exe"
 WEIGHTS = BASE.parent / "models/Qwen3.5-4B" / MODEL_FILE
-LOG = BASE / "llama-server.log"
+LOG = SETTINGS.parent / "llama-server.log"
+_MODEL_CACHE = {}
 
 
 def predict(model, messages, tools):
@@ -36,19 +43,72 @@ def predict(model, messages, tools):
 
 
 class QwenAgent:
-    def __init__(self, server, emit):
+    def __init__(self, server, emit, weights=None):
         self.server, self.emit = server, emit
         self.cancelled = threading.Event()
         self.model = None
         self.process = None
         self.process_lock = threading.Lock()
+        self.operation_lock = threading.Lock()
+        self.weights = Path(weights).resolve() if weights is not None else None
+        self._provenance = None
+        self._loaded_identity = None
+
+    def provenance(self):
+        return deepcopy(self._provenance)
+
+    def select_model(self, path):
+        if not self.operation_lock.acquire(blocking=False):
+            raise RuntimeError("Model is busy; wait before switching.")
+        try:
+            self._stop_process()
+            self.weights = Path(path).resolve(strict=True)
+            _MODEL_CACHE.pop((str(self.weights), file_identity(self.weights)), None)
+            self.model = None
+            self._provenance = self._loaded_identity = None
+        finally:
+            self.operation_lock.release()
 
     def start(self):
+        if not self.operation_lock.acquire(blocking=False):
+            raise RuntimeError("Model is busy; wait for loading to finish.")
+        try:
+            self._start()
+        except Exception:
+            self._provenance = None
+            raise
+        finally:
+            self.operation_lock.release()
+
+    def _start(self):
         if not SERVER.is_file():
             raise RuntimeError(f"Missing llama-server: {SERVER}. Manual controls still work.")
-        if not WEIGHTS.is_file():
-            raise RuntimeError(f"Missing Qwen model: {WEIGHTS}.")
-        self.emit("status", "Loading Qwen with llama.cpp...")
+        weights = self.weights or WEIGHTS
+        if not weights.is_file():
+            raise RuntimeError(f"Missing model: {weights}.")
+        identity = file_identity(weights)
+        if self._loaded_identity is not None and identity != self._loaded_identity:
+            self._stop_process()
+            raise RuntimeError("Model file changed; select and load it again.")
+        self.emit("status", "Inspecting model and preparing weight fingerprint...")
+        cache_key = (str(weights.resolve()), identity)
+        if cache_key in _MODEL_CACHE:
+            current = fingerprint_model(weights, self.cancelled)
+            if current['sha256'] != _MODEL_CACHE[cache_key][1]['sha256']:
+                _MODEL_CACHE.pop(cache_key)
+                if self._loaded_identity is not None:
+                    self._stop_process()
+                    raise RuntimeError('Model file changed despite unchanged timestamps; load it again.')
+        if cache_key not in _MODEL_CACHE:
+            info = inspect_model(weights)
+            fingerprint = fingerprint_model(weights, self.cancelled)
+            if not info['identity'] == fingerprint['identity'] == identity:
+                raise RuntimeError("Model file changed during preparation; load it again.")
+            _MODEL_CACHE[cache_key] = (info, fingerprint)
+        info, fingerprint = _MODEL_CACHE[cache_key]
+        if file_identity(weights) != identity:
+            raise RuntimeError("Model file changed during preparation; load it again.")
+        self.emit("status", f"Loading {info['name']} / {info['quantization']} (tool support unverified)...")
         with self.process_lock:
             if self.cancelled.is_set():
                 raise RuntimeError("Qwen startup stopped.")
@@ -60,8 +120,11 @@ class QwenAgent:
                 else:
                     connection.close()
                     raise RuntimeError("Port 8081 is already in use. Close the other server before starting the game.")
+                if file_identity(weights) != identity:
+                    raise RuntimeError("Model file changed before launch; load it again.")
+                LOG.parent.mkdir(parents=True, exist_ok=True)
                 with LOG.open("ab") as output:
-                    self.process = subprocess.Popen([str(SERVER), "--model", str(WEIGHTS),
+                    self.process = subprocess.Popen([str(SERVER), "--model", str(weights),
                         "--alias", "qwen35-game", "--host", "127.0.0.1", "--port", "8081",
                         "--ctx-size", "4096", "--parallel", "1", "--n-gpu-layers", "99",
                         "--flash-attn", "off",  # Auto stalled inference on this GTX 1660.
@@ -88,16 +151,66 @@ class QwenAgent:
                 self.cancelled.wait(.25)
             if self.cancelled.is_set():
                 raise RuntimeError("Qwen startup stopped.")
+            if file_identity(weights) != identity:
+                raise RuntimeError("Model file changed while loading; load it again.")
             self.model = "qwen35-game"
+            self._loaded_identity = identity
+            if self._provenance is None:
+                self._provenance = {"name": info['name'], "file": weights.name,
+                    "sha256": fingerprint['sha256'], "quantization": info['quantization'],
+                    "architecture": info['architecture'], "backend": "llama.cpp",
+                    "settings": dict(INFERENCE_SETTINGS), "tool_support": "unverified",
+                    "chat_template": info['chat_template'],
+                    "access_profile": "text-state-tools-v1"}
         except Exception:
             self._stop_process()
             raise
         if not self.cancelled.is_set():
-            self.emit("ready", "Qwen3.5-4B 4-bit ready (llama.cpp)")
+            support = self._provenance['tool_support']
+            self.emit("ready", f"{info['name']} / {info['quantization']} ready; tools {support}")
 
     def close(self):
         self.cancelled.set()
         self._stop_process()
+
+    def execute(self, prompt, attempt_id=None, tool_server=None):
+        """Run one request using queue events only; never retain the Tk window."""
+        status = 'Model ready'
+        try:
+            preparing = time.monotonic()
+            previous = self.process if self.process is not None and self.process.poll() is None else None
+            self.start()
+            provenance = self.provenance()
+            if tool_server is not None:
+                self.emit('timing', ('prepare_seconds', round(time.monotonic() - preparing, 3)))
+                self.emit('timing', ('start_mode', 'warm' if previous is not None and previous is self.process else 'cold'))
+                if provenance:
+                    provenance['access_profile'] = CIVIL_PROFILE
+            if attempt_id is not None:
+                accepted = Future()
+                self.emit('prepared', (attempt_id, provenance, accepted))
+                while not accepted.done():
+                    if self.cancelled.wait(.025):
+                        return
+                if not accepted.result():
+                    return
+            asyncio.run(self.run(prompt) if tool_server is None else self.run(prompt, tool_server))
+            if self.cancelled.is_set():
+                status = 'Model stopped - inspect the board before continuing'
+        except Exception as error:
+            if self.provenance() is None:
+                self.emit('unavailable', 'Model preparation failed. Click Load before sending again.')
+            if self.cancelled.is_set():
+                status = 'Model stopped - inspect the board before continuing'
+            else:
+                text = error.strerror or type(error).__name__ if isinstance(error, OSError) else str(error)
+                for path in (SERVER, LOG, self.weights or WEIGHTS):
+                    text = text.replace(str(path), path.name)
+                kind = 'timed_out' if tool_server is not None and isinstance(error, TimeoutError) else 'error'
+                self.emit(kind, f'Model command failed: {text}')
+                status = 'Model command failed - see log'
+        finally:
+            self.emit('finished', status)
 
     def _stop_process(self):
         with self.process_lock:
@@ -111,19 +224,33 @@ class QwenAgent:
                         self.process.wait(timeout=3)
                 self.process = None
 
-    async def run(self, prompt):
+    async def run(self, prompt, tool_server=None):
+        if not self.operation_lock.acquire(blocking=False):
+            raise RuntimeError("Model is busy; wait before sending a command.")
+        try:
+            await self._run(prompt, tool_server)
+        finally:
+            self.operation_lock.release()
+
+    async def _run(self, prompt, tool_server):
         if self.cancelled.is_set():
             return
-        available = {tool.name: tool for tool in await self.server.list_tools()}
+        server = tool_server if tool_server is not None else self.server
+        available = {tool.name: tool for tool in await server.list_tools()}
         tools = [{"type": "function", "function": {"name": tool.name,
                   "description": tool.description, "parameters": tool.input_schema}}
                  for tool in available.values()]
-        messages = [{"role": "system", "content": self.server.instructions +
-                     "\nYou are the local Qwen controller. Call one tool per turn. "
+        messages = [{"role": "system", "content": server.instructions +
+                     "\nYou are the local model controller. Call one tool per turn. "
                      "Keep answers brief. Do not change the board for an unrelated request. /no_think"},
                     {"role": "user", "content": prompt}]
         for _ in range(16):
-            response = await asyncio.to_thread(predict, self.model, messages, tools)
+            started = time.monotonic()
+            try:
+                response = await asyncio.to_thread(predict, self.model, messages, tools)
+            finally:
+                if tool_server is not None:
+                    self.emit('inference_seconds', time.monotonic() - started)
             if self.cancelled.is_set():
                 return
             choice = response["choices"][0]
@@ -132,7 +259,11 @@ class QwenAgent:
             if not calls:
                 if choice.get("finish_reason") != "stop":
                     raise RuntimeError("Qwen reached its response limit. Read the current board before retrying.")
-                self.emit("answer", message.get("content") or "No answer returned.")
+                content = message.get("content")
+                if tool_server is not None and content is not None and not isinstance(content, str):
+                    raise ValueError("Model returned unsupported answer content. Expected text.")
+                self.emit("answer", content or
+                          ("No answer returned." if tool_server is None else ""))
                 return
             if len(calls) != 1:
                 raise ValueError("Qwen requested multiple tools at once; command stopped. Try a shorter request.")
@@ -148,7 +279,7 @@ class QwenAgent:
             self.emit("tool", f"{name}({json.dumps(arguments)})")
             token = command_source.set("QWEN")
             try:
-                task = asyncio.create_task(self.server.call_tool(name, arguments))
+                task = asyncio.create_task(server.call_tool(name, arguments))
             finally:
                 command_source.reset(token)
             try:
@@ -160,6 +291,12 @@ class QwenAgent:
                         return
                     await asyncio.sleep(.025)
                 result = task.result()
+                if self._provenance is not None and not result.is_error:
+                    self._provenance['tool_support'] = 'observed'
+            except ToolError:
+                if tool_server is not None:
+                    self.emit('scene_rejection', (name, arguments))
+                raise
             finally:
                 if not task.done():
                     task.cancel()
@@ -168,6 +305,11 @@ class QwenAgent:
             if self.cancelled.is_set():
                 return
             payload = dict(result.structured_content or {})
+            if tool_server is not None:
+                if payload.get('error_code') == 'EXECUTION_TIMEOUT':
+                    raise TimeoutError('The scene tool did not finish in time.')
+                if payload.get('error_code') in ('INTERNAL_ERROR', 'APP_CLOSED', 'QUEUE_FULL'):
+                    raise RuntimeError(payload['message'])
             if payload.get("game_over"):
                 self.emit("answer", "Game over: " + payload.get("failure_reason", "Collision.") +
                           " Reset or load a mission to play again.")
