@@ -5,9 +5,10 @@ or through eight MCP tools. The local command field uses Qwen3.5-4B Q4_K_M with
 a standalone llama.cpp runner. LM Studio is not used. No OpenAI API key or cloud model is required for local control.
 The optional ChatGPT connection described below is separate from local Qwen.
 
-## Run on this machine
+## Run
 
-The virtual environment is already created. From PowerShell:
+After following the setup instructions in the repository root README, run
+these commands from the repository root in PowerShell:
 
 ```powershell
 cd AI_Robot_Control
