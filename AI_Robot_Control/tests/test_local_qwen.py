@@ -7,6 +7,8 @@ from unittest.mock import Mock, patch
 from local_qwen import QwenAgent
 from mcp_server import CommandBridge, create_server
 from robot import RobotController
+from mcp.server.mcpserver.exceptions import ToolError
+from test_model_settings import gguf
 
 
 def reply(name=None, args="{}", content=None):
@@ -19,6 +21,14 @@ def reply(name=None, args="{}", content=None):
 
 class QwenTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.fixture_folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.fixture_folder.cleanup)
+        default = gguf(Path(self.fixture_folder.name) / 'default.gguf', **{
+            'general.name': 'Fixture', 'general.architecture': 'qwen35',
+            'general.file_type': 15, 'tokenizer.chat_template': '{{tools}}'})
+        weights = patch('local_qwen.WEIGHTS', default)
+        weights.start()
+        self.addCleanup(weights.stop)
         self.bridge = CommandBridge()
         self.frames, self.events = [], []
         self.robot = RobotController(lambda ms, fn: self.frames.append(fn),
@@ -41,6 +51,74 @@ class QwenTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.fail("Qwen worker did not finish")
+
+    def test_selected_weights_are_loaded_and_provenance_has_no_path(self):
+        process = Mock()
+        process.poll.return_value = None
+        with tempfile.TemporaryDirectory() as folder:
+            selected = gguf(Path(folder) / 'other model.gguf', **{
+                'general.name': 'Other', 'general.architecture': 'example',
+                'general.file_type': 7, 'tokenizer.chat_template': '{{tools}}'})
+            agent = QwenAgent(self.agent.server, self.agent.emit, weights=selected)
+            with patch('local_qwen.SERVER', selected), patch('local_qwen.LOG', Path(folder) / 'server.log'), patch(
+                'local_qwen.socket.create_connection', side_effect=ConnectionRefusedError), patch(
+                'local_qwen.subprocess.Popen', return_value=process) as launch, patch(
+                'local_qwen.urllib.request.urlopen') as health:
+                health.return_value.__enter__.return_value.read.return_value = b'{"status":"ok"}'
+                agent.start()
+                args = launch.call_args.args[0]
+                self.assertEqual(args[args.index('--model') + 1], str(selected.resolve()))
+                provenance = agent.provenance()
+                self.assertEqual(provenance['quantization'], 'Q8_0')
+                self.assertEqual(len(provenance['sha256']), 64)
+                self.assertNotIn(str(Path(folder)), str(provenance))
+                provenance['settings']['temperature'] = 99
+                self.assertEqual(agent.provenance()['settings']['temperature'], 0)
+                selected.write_bytes(selected.read_bytes() + b'changed')
+                with self.assertRaisesRegex(RuntimeError, 'changed'):
+                    agent.start()
+                self.assertIsNone(agent.provenance())
+                agent.close()
+
+    def test_switch_rejects_active_operation_and_clears_loaded_identity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            selected = gguf(Path(folder) / 'new.gguf')
+            process = Mock()
+            process.poll.return_value = None
+            self.agent.process = process
+            self.agent.operation_lock.acquire()
+            try:
+                with self.assertRaisesRegex(RuntimeError, 'busy'):
+                    self.agent.select_model(selected)
+            finally:
+                self.agent.operation_lock.release()
+            process.terminate.assert_not_called()
+            self.agent.select_model(selected)
+            process.terminate.assert_called_once()
+            self.assertIsNone(self.agent.provenance())
+            self.assertEqual(self.agent.weights, selected.resolve())
+
+    def test_changed_bytes_are_detected_even_when_all_file_timestamps_collide(self):
+        from model_settings import file_identity
+        process = Mock()
+        process.poll.return_value = None
+        with tempfile.TemporaryDirectory() as folder:
+            selected = gguf(Path(folder) / 'model.gguf', **{'general.file_type': 15})
+            identity = file_identity(selected)
+            agent = QwenAgent(self.agent.server, self.agent.emit, weights=selected)
+            with patch('local_qwen.SERVER', selected), patch('local_qwen.LOG', Path(folder) / 'server.log'), patch(
+                'local_qwen.file_identity', return_value=identity), patch(
+                'model_settings.file_identity', return_value=identity), patch(
+                'local_qwen.socket.create_connection', side_effect=ConnectionRefusedError), patch(
+                'local_qwen.subprocess.Popen', return_value=process) as launch, patch(
+                'local_qwen.urllib.request.urlopen') as health:
+                health.return_value.__enter__.return_value.read.return_value = b'{"status":"ok"}'
+                agent.start()
+                gguf(selected, **{'general.file_type': 7})
+                with self.assertRaisesRegex(RuntimeError, 'changed'):
+                    agent.start()
+                self.assertIsNone(agent.provenance())
+                self.assertEqual(launch.call_count, 1)
 
     async def test_model_calls_move_on_real_controller_and_reports_answer(self):
         with patch("local_qwen.predict", side_effect=[
@@ -76,12 +154,46 @@ class QwenTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.bridge.commands.empty())
         self.assertEqual(self.robot.position, (2, 5))
 
+    def test_preparation_failure_has_path_free_error_and_unavailable_event(self):
+        with tempfile.TemporaryDirectory() as folder:
+            agent = QwenAgent(self.agent.server, self.agent.emit,
+                              weights=Path(folder) / 'private folder' / 'missing.gguf')
+            agent.execute('Move', attempt_id=12)
+            errors = [text for kind, text in self.events if kind == 'error']
+            self.assertTrue(errors)
+            self.assertNotIn(folder, str(errors))
+            self.assertIn('unavailable', [kind for kind, _ in self.events])
+            self.assertNotIn('prepared', [kind for kind, _ in self.events])
+
     async def test_qwen_source_is_preserved_at_controller_guard(self):
         sources = []
         self.robot.command_guard = lambda name, args, source: sources.append(source)
         with patch("local_qwen.predict", side_effect=[reply("get_state"), reply(content="Read.")]):
             await self.drive()
         self.assertEqual(sources, ["QWEN"])
+
+    async def test_schema_rejected_tool_does_not_claim_observed_support(self):
+        self.agent._provenance = {'tool_support': 'unverified'}
+        with patch('local_qwen.predict', side_effect=[
+            reply('move', '{"direction":"invalid"}'), reply(content='Could not move.')]):
+            with self.assertRaises(ToolError):
+                await self.drive()
+        self.assertEqual(self.agent.provenance()['tool_support'], 'unverified')
+        self.assertEqual(self.robot.position, (2, 5))
+
+    def test_file_changed_during_port_check_is_not_launched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            selected = gguf(Path(folder) / 'model.gguf')
+            agent = QwenAgent(self.agent.server, self.agent.emit, weights=selected)
+            def changed(*args, **kwargs):
+                selected.write_bytes(selected.read_bytes() + b'change')
+                raise ConnectionRefusedError()
+            with patch('local_qwen.SERVER', selected), patch(
+                'local_qwen.socket.create_connection', side_effect=changed), patch(
+                'local_qwen.subprocess.Popen') as launch:
+                with self.assertRaisesRegex(RuntimeError, 'changed'):
+                    agent.start()
+                launch.assert_not_called()
 
     async def test_unlisted_tool_is_rejected_without_state_change(self):
         with patch("local_qwen.predict", return_value=reply("run_shell")):

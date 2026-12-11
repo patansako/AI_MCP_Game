@@ -6,12 +6,14 @@ import json
 import queue
 import threading
 from concurrent.futures import Future
+from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field, StrictInt
+from starlette.applications import Starlette
 
 from robot import resolve
 
@@ -19,6 +21,8 @@ X = Annotated[StrictInt, Field(ge=0, le=9, description="Column 0-9, increasing r
 Y = Annotated[StrictInt, Field(ge=0, le=7, description="Row 0-7, increasing downward.")]
 Steps = Annotated[StrictInt, Field(ge=1, le=80)]
 command_source = ContextVar("command_source", default="MCP")
+CHALLENGE_PATHS = {"robot": "/mcp/robot", "civil": "/mcp/civil"}
+ATTEMPT_BEARER_PREFIX = "Bearer ai-game-"
 
 
 class CommandBridge:
@@ -78,6 +82,47 @@ def annotations(read_only=False, destructive=False, idempotent=False):
 def tool_result(result):
     return CallToolResult(content=[TextContent(type="text", text=json.dumps(result))],
                           structured_content=result, is_error=not result["success"])
+
+
+def game_http_app(robot, external_bridge):
+    def session_middleware(kind):
+        async def call(ctx, next_handler):
+            if ctx.method != "tools/call":
+                return await next_handler(ctx)
+            credential = getattr(ctx.request, "headers", {}).get("authorization", "")
+            if kind is None:
+                if credential.startswith(ATTEMPT_BEARER_PREFIX):
+                    return tool_result({"success": False, "error_code": "INVALID_SESSION",
+                                        "message": "Use the scored URL shown in the game."})
+                return await next_handler(ctx)
+            source = command_source.set((kind, credential))
+            try:
+                result = await next_handler(ctx)
+                # The SDK has already serialized the tool result at this middleware layer.
+                if isinstance(result, dict) and result.get("isError") and result.get("structuredContent") is None:
+                    await external_bridge.request("rejected_tool", {})
+                return result
+            finally:
+                command_source.reset(source)
+        return call
+
+    scored_robot = create_server(external_bridge)
+    scored_civil = create_civil_server(external_bridge)
+    robot.middleware.append(session_middleware(None))
+    scored_robot.middleware.append(session_middleware("robot"))
+    scored_civil.middleware.append(session_middleware("civil"))
+    apps = [server.streamable_http_app(streamable_http_path=path, stateless_http=True)
+            for server, path in ((robot, "/mcp"), (scored_robot, CHALLENGE_PATHS["robot"]),
+                                 (scored_civil, CHALLENGE_PATHS["civil"]))]
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with AsyncExitStack() as stack:
+            for child in apps:
+                await stack.enter_async_context(child.router.lifespan_context(child))
+            yield
+
+    return Starlette(routes=[route for child in apps for route in child.routes], lifespan=lifespan)
 
 
 def create_server(bridge):
@@ -161,6 +206,44 @@ def create_server(bridge):
     async def reset() -> CallToolResult:
         """Reset robot (2,5), target (8,1) and trail; generate 12 random obstacles. Preserve log and command count."""
         return tool_result(await bridge.request("reset", {}))
+
+    return server
+
+
+def create_civil_server(bridge):
+    length = Annotated[StrictInt, Field(ge=1, le=10)]
+    width = Annotated[StrictInt, Field(ge=1, le=8)]
+    # The SDK resolves annotations when the functions are registered.
+    server = MCPServer("Civil Engineering Campaign", version="1.0.0", instructions=(
+        "You operate a schematic civil engineering plan. Each cell is one metre. "
+        "The origin is at the top-left, x increases east (right), and y increases south (down). "
+        "The road reference runs east: its left is north (up) and its right is south (down). "
+        "Feature x,y is the top-left cell; length_m extends east and width_m extends south. "
+        "Layout and dimensions must use whole metres; do not silently round. "
+        "Use only the requested edits and preserve protected features. "
+        "When necessary information is missing, ask in the user's language without editing. "
+        "Use Japanese for Japanese prompts and English for English prompts. "
+        "A scene that needs explanation alone should receive a brief answer without edits."
+    ))
+
+    @server.tool(annotations=annotations(read_only=True, idempotent=True))
+    async def get_scene() -> CallToolResult:
+        """Inspect the current plan, including dimensions, feature IDs and protected features."""
+        return tool_result(await bridge.request("get_scene", {}))
+
+    @server.tool(annotations=annotations())
+    async def place_feature(kind: Literal["road", "shoulder", "side_ditch", "box_culvert"],
+                            x: X, y: Y, length_m: length, width_m: width) -> CallToolResult:
+        """Place a road (道路), shoulder (路肩), side ditch (側溝), or box culvert (ボックスカルバート)."""
+        return tool_result(await bridge.request("place_feature", {
+            "kind": kind, "x": x, "y": y, "length_m": length_m, "width_m": width_m,
+        }))
+
+    @server.tool(annotations=annotations(idempotent=True))
+    async def move_feature(feature_id: Annotated[str, Field(min_length=1, max_length=32)],
+                           x: X, y: Y) -> CallToolResult:
+        """Move an existing unprotected feature by ID. Keeps its dimensions and type."""
+        return tool_result(await bridge.request("move_feature", {"feature_id": feature_id, "x": x, "y": y}))
 
     return server
 

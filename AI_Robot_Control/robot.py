@@ -20,8 +20,9 @@ class RobotController:
     no_args = read_only | {"reset", "clear_trail", "clear_obstacles", "randomize_obstacles"}
     coordinate_tools = {"move_to", "set_target", "add_obstacle", "remove_obstacle"}
 
-    def __init__(self, schedule, render, log):
+    def __init__(self, schedule, render, log, *, before_move_step=None):
         self.schedule, self.render, self.log = schedule, render, log
+        self.before_move_step = before_move_step
         self.position = (2, 5)
         self.target = (8, 1)
         self.obstacles = set()
@@ -157,9 +158,10 @@ class RobotController:
 
     def advance(self, name, route, completed, future):
         if future.done():
-            self.busy, self.active = False, None
-            self.log("SYSTEM", "Movement canceled; stopped at last completed cell.")
-            self.render()
+            if self.active is future:
+                self.busy, self.active = False, None
+                self.log("SYSTEM", "Movement canceled; stopped at last completed cell.")
+                self.render()
             return
         if completed == len(route):
             self.busy, self.active = False, None
@@ -189,6 +191,11 @@ class RobotController:
             if index < 8:
                 self.schedule(20, lambda: frame(index + 1))
             else:
+                if self.before_move_step is not None:
+                    self.before_move_step()
+                    if future.done():
+                        self.advance(name, route, completed, future)
+                        return
                 self.position = end
                 self.trail.append(end)
                 self.log("POSITION", f"Robot moved from {start} to {end}.")
@@ -198,9 +205,11 @@ class RobotController:
 
         self.schedule(20, frame)
 
-    def close(self):
+    def cancel_movement(self, code, message):
         if self.active is not None:
-            resolve(self.active, {"success": False, "error_code": "APP_CLOSED",
-                                  "message": "Application closed during movement.",
+            resolve(self.active, {"success": False, "error_code": code, "message": message,
                                   "robot": self.point(self.position)})
         self.busy, self.active = False, None
+
+    def close(self):
+        self.cancel_movement("APP_CLOSED", "Application closed during movement.")

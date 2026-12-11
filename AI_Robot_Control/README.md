@@ -7,6 +7,10 @@ The optional ChatGPT connection described below is separate from local Qwen.
 
 ## Run
 
+For the portable preview, extract the full ZIP and double-click **Start Game.bat**.
+See [portable play and data instructions](PORTABLE.md). To run from source, use
+the developer setup below.
+
 After following the setup instructions in the repository root README, run
 these commands from the repository root in PowerShell:
 
@@ -19,7 +23,34 @@ Or double-click `run.bat`. The game starts its own hidden `runtime/llama-server.
 on `127.0.0.1:8081` and loads the existing Qwen model in the background. The window
 remains responsive while the model loads. Do not launch a second copy on the same port.
 
-### Type commands into the game
+### Select an installed model and quantization
+
+Use the separate **Model** and **Bits** selectors, then **Load**. **Browse** adds
+a local GGUF file to the catalog. The catalog groups named models by GGUF name
+and architecture; each bit entry identifies an actual file. Duplicate variants
+remain separate. No conversion or automatic download is performed.
+
+Inspection and SHA256 hashing happen off the GUI thread. Each explicit Load and
+each command rehashes the weights and can take several seconds. This protects
+identity even when filesystem timestamps collide; attempt times include the check.
+Unsupported, split or oversized-metadata GGUF files show an
+error rather than being loaded. Different architectures/templates may not support
+the existing tool loop; runner readiness is distinct from observed tool support.
+Only the bundled configuration's existing Qwen3.5-4B Q4_K_M weights have been
+live-checked. Inference still uses the documented NVIDIA/CUDA profile.
+
+Selection is locked during loading, commands and movement. After choosing a new
+model, click Load and then Load mission again for scoring. Stop cancels preparation
+and further tool calls; an in-flight response still follows its existing timeout.
+`--no-qwen` inspects available files without loading inference automatically.
+
+The last successfully loaded path is saved privately to
+`%LOCALAPPDATA%/AI_MCP_Game/selection.json`. If LOCALAPPDATA is absent, the fallback
+is `~/.ai_mcp_game/AI_MCP_Game/selection.json`. Only settings retain the absolute
+path; result provenance stores a basename, metadata name, weight hash, exact
+quantization, settings and capability profile. Do not publish local settings.
+
+### Submit a command
 
 1. Wait for **Qwen3.5-4B 4-bit ready** above the command field.
 2. Type a request, then press **Enter** or **Send**. For example:
@@ -58,7 +89,7 @@ are rejected while a command runs; switching difficulty does not revive a lost g
 Mission results record difficulty, and a collision fails the attempt even if the
 robot passed through the goal before hitting something.
 
-### English / Japanese challenges
+### English / Japanese robot tutorials
 
 Choose a **CHALLENGE**, select **EN** or **JP**, then click **Load mission**.
 This only restores the fixed board; it does not send anything to Qwen or move the robot.
@@ -83,8 +114,11 @@ unsuccessful and retain their distinct status. Time includes the local model
 availability check, inference and animation. Only your typed command is sent to
 Qwen; neither the reference instruction, translation nor expected path is given to it.
 
-History is saved to `mission_results.jsonl` beside `app.py`, including timestamp,
-model identifier, instruction, tool actions, trail, final state and model answer.
+History is saved to `mission_results.jsonl` in `%LOCALAPPDATA%\AI_MCP_Game`,
+along with the runner log and model selection. It records the timestamp, model
+identifier, instruction, tool actions, trail, final state and model answer.
+Launching from source imports older history from beside `app.py` when the
+new history file is absent. The original file is retained.
 Totals are restored on restart. Invalid rows are reported and skipped; write
 failures leave the result visible and explicitly marked **history NOT saved**.
 The file remains local. Other models running on the GPU can affect timing;
@@ -92,8 +126,65 @@ run one game at a time.
 
 These five tasks are a small instruction-following test, not a general language
 benchmark. Compare equivalent mission pairs and repeat attempts; cumulative
-language totals can be misleading when the mission mix differs. The current
-runner still selects Qwen3.5-4B; switching models is a separate change.
+language totals can be misleading when the mission mix differs. Historical totals
+remain visible, while the Matched line separates exact weight hashes, quantization,
+settings, task version, board, instruction, language and difficulty. Failed/error,
+stopped and closed attempts remain counted. Legacy records without identity are
+excluded from precise comparisons and are not rewritten.
+
+### Civil engineering campaign
+
+Choose challenge **6–13**, select **EN** or **JP**, and click **Load plan**.
+After loading a local model, click **Run ×3** for three trials from the same
+starting plan, or **Run once** for a single trial. Use **Next challenge** to
+advance. Type your own civil instruction and click **Send** to experiment
+without adding a benchmark result. Each scored trial restores its initial plan.
+
+The campaign covers road widths and centimetre-to-metre conversion, shoulders
+(路肩), side ditches (側溝), box culverts (ボックスカルバート), conditional
+drainage choices, corrections, clarification and explanation. The schematic grid
+uses whole metres, north is up, and the eastbound road's left is north. The
+scenarios assess plan-view instructions. They do not simulate grades, loads or
+structural adequacy.
+
+**History, replay & review** shows the initial plan, recorded tool steps, final
+outcome and model answer. Automatic checks report geometry, edit compliance and
+constraints separately. Gold marks a completed attempt that passed all automatic
+checks. Clarification and explanation need a usable answer and a human verdict
+based on the displayed rubric. Human reviews append to local history with a
+reviewer label and leave the automatic outcome intact.
+
+The history view groups the same mission, language, starting scene, tool access,
+inference settings and startup mode by weight hash and bit variant. It shows
+attempt counts, interrupted runs and the median and spread of elapsed time.
+Preparation includes weight verification. **Stop** ends the active trial and
+cancels the remaining repeats. An external MCP client can also run a civil
+challenge as a single manually scored attempt.
+
+### Scored external MCP on this PC
+
+Use a local MCP client that supports Streamable HTTP and can send an
+`Authorization` header with each tool call. This works without loading local
+weights. Choose a challenge and **EN** or **JP**, open **External MCP…**, enter
+a model label, and click **Start session**. Use the URL and header value
+displayed in the game, then send the displayed prompt to the client.
+
+Wait for the client's tool calls and reply. Paste the reply if you want to keep
+it for replay or human review, then click **Finish & score**. The game saves
+actual tool actions and board state. The pasted reply is optional for movement
+and geometry tasks. Clarification and explanation need a reply and human review.
+Use **Stop** to end a run early. The credential expires when the session ends
+or after three minutes. Start a new session for each repeat.
+
+The scored URLs use the same loopback port as the ordinary `/mcp` free-play
+endpoint. Other writers are blocked during the scored attempt, and an expired
+credential cannot control a later board. Keep the credential private.
+History identifies the model label as user-declared and records manual
+orchestration and unknown inference settings. These results stay outside
+the matched comparisons for confirmed model weights and settings.
+
+The local loopback workflow has been tested with the MCP SDK. A live ChatGPT
+client and connections from another device still need verification.
 
 The portable CUDA runner is in `runtime/`; weights remain in
 `../models/Qwen3.5-4B/Qwen3.5-4B-Q4_K_M.gguf`. Startup uses GPU offload,
@@ -258,12 +349,14 @@ completed. Closing the app resolves active and queued commands as failed.
 | `robot.py` | Authoritative state, validation, movement, animation scheduling |
 | `mcp_server.py` | Eight typed tools, queue/future bridge and read/write probe |
 | `local_qwen.py` | Owned llama.cpp process lifecycle and local model/tool loop |
+| `model_settings.py` | Bounded GGUF metadata, weight fingerprints and private selection settings |
 | `requirements.txt` | Official SDK dependency |
 | `run.bat` | Windows startup from the prepared virtual environment |
 | `tests/test_robot.py` | State, movement, errors, recovery, cancellation, corners |
 | `tests/test_mcp.py` | Tool handlers, annotations, structured results and queue |
 | `tests/test_app.py` | Real Tk event loop and loopback HTTP client integration |
 | `tests/test_local_qwen.py` | Model tool execution, cancellation, validation and startup reuse |
+| `tests/test_model_settings.py` / `tests/test_model_ui.py` | Metadata/settings bounds and model-selection UI |
 | `.gitignore` | Excludes the environment and bytecode |
 
 Tools: `get_state`, `move`, `move_to`, `set_target`, `add_obstacle`,

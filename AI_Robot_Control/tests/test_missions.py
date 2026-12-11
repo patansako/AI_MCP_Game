@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,10 +7,62 @@ from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock, patch
 
-from missions import MISSIONS, evaluate, save_result, load_results, summary
+from missions import (MISSIONS, evaluate, save_result, load_results, summary,
+                      attempt_metadata, comparison_key, comparison_summary)
 
 
 class MissionTests(unittest.TestCase):
+    def test_comparisons_require_matching_provenance_and_keep_error_attempts(self):
+        from local_qwen import INFERENCE_SETTINGS
+        provenance = {'sha256': 'a' * 64, 'quantization': 'Q4_K_M', 'backend': 'llama.cpp',
+                      'settings': dict(INFERENCE_SETTINGS), 'access_profile': 'text-state-tools-v1'}
+        metadata = attempt_metadata(MISSIONS[0], 'EN', 'Move two', {'robot': {'x': 2, 'y': 5}},
+                                    provenance, 'Normal')
+        record = dict(metadata, mission='move', language='EN', passed=True, status='completed')
+        self.assertIsNotNone(comparison_key(record))
+        error = dict(record, passed=False, status='error')
+        self.assertEqual(comparison_key(record), comparison_key(error))
+        for field, value in [('sha256', 'b' * 64), ('quantization', 'Q8_0'),
+                             ('settings', dict(INFERENCE_SETTINGS, temperature=1)), ('access_profile', 'vision')]:
+            changed = deepcopy(record)
+            changed['provenance'][field] = value
+            self.assertNotEqual(comparison_key(record), comparison_key(changed))
+        for field, value in [('language', 'JP'), ('difficulty', 'Hard'),
+                             ('challenge_version', 2), ('scene_id', 'different'),
+                             ('prompt_id', 'different')]:
+            self.assertNotEqual(comparison_key(record), comparison_key(dict(record, **{field: value})))
+        self.assertIn('1/2', comparison_summary([record, error, {'passed': True}], record))
+        self.assertIn('error 1', comparison_summary([record, error], record))
+        self.assertIsNone(comparison_key({'model': 'old-alias'}))
+        self.assertIsNone(comparison_key(dict(record, provenance=None)))
+        provenance['sha256'] = 'changed'
+        self.assertEqual(metadata['provenance']['sha256'], 'a' * 64)
+
+    def test_incomplete_comparison_identity_is_not_treated_as_verified(self):
+        from local_qwen import INFERENCE_SETTINGS
+        metadata = attempt_metadata(MISSIONS[0], 'EN', 'Move', {}, {
+            'sha256': 'a' * 64, 'quantization': 'Q4_K_M', 'backend': 'llama.cpp',
+            'settings': dict(INFERENCE_SETTINGS), 'access_profile': 'text-state-tools-v1'}, 'Normal')
+        record = dict(metadata, mission='move', language='EN', passed=True, status='completed')
+        for field, value in [('quantization', ''), ('settings', {'temperature': 0}),
+                             ('access_profile', None)]:
+            changed = deepcopy(record)
+            changed['provenance'][field] = value
+            self.assertIsNone(comparison_key(changed))
+        self.assertIsNone(comparison_key(dict(record, scene_id='unknown')))
+        self.assertIsNone(comparison_key(dict(record, prompt_id='unknown')))
+
+    def test_scene_hash_ignores_obstacle_order_but_not_board_or_prompt(self):
+        first = {'robot': {'x': 2, 'y': 5}, 'obstacles': [{'x': 1, 'y': 1}, {'x': 3, 'y': 2}]}
+        other = deepcopy(first)
+        other['obstacles'].reverse()
+        a = attempt_metadata(MISSIONS[0], 'EN', 'Go', first, None, 'Normal')
+        b = attempt_metadata(MISSIONS[0], 'EN', 'Go', other, None, 'Normal')
+        self.assertEqual(a['scene_id'], b['scene_id'])
+        other['robot']['x'] = 3
+        c = attempt_metadata(MISSIONS[0], 'EN', 'Stop', other, None, 'Normal')
+        self.assertNotEqual(a['scene_id'], c['scene_id'])
+        self.assertNotEqual(a['prompt_id'], c['prompt_id'])
     def test_collision_fails_mission_even_when_trail_matches_expected_path(self):
         from app import RobotApp
         mission = MISSIONS[0]

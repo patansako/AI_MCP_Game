@@ -1,6 +1,7 @@
 """Real Tk event loop and loopback HTTP MCP client; no ChatGPT claims."""
 
 import asyncio
+import gc
 from concurrent.futures import Future
 import queue
 import socket
@@ -13,6 +14,7 @@ from pathlib import Path
 import tempfile
 from unittest.mock import Mock, patch
 
+import uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -37,11 +39,50 @@ class ShutdownTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 main()
         app.qwen.close.assert_called_once()
-        self.assertTrue(app.server.should_exit)
+        app.server.stop_requested.set.assert_called_once()
         app.server_thread.join.assert_called_once_with(timeout=3)
 
 
 class DesktopHTTPTests(unittest.TestCase):
+    def tearDown(self):
+        # Tk objects from each destroyed window must be collected on its owner thread.
+        gc.collect()
+
+    def test_close_during_mcp_startup_runs_graceful_shutdown(self):
+        entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
+        startup, shutdown = uvicorn.Server.startup, uvicorn.Server.shutdown
+
+        async def delayed_startup(server, sockets=None):
+            entered.set()
+            if not await asyncio.to_thread(release.wait, 5):
+                raise TimeoutError("Test did not release server startup")
+            await startup(server, sockets)
+
+        async def tracked_shutdown(server, sockets=None):
+            await shutdown(server, sockets)
+            stopped.set()
+
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        with tempfile.TemporaryDirectory() as folder, patch("app.HISTORY", Path(folder) / "results.jsonl"), patch(
+            "app.MODEL_DIRECTORY", Path(folder)
+        ), patch.object(uvicorn.Server, "startup", delayed_startup), patch.object(
+            uvicorn.Server, "shutdown", tracked_shutdown
+        ):
+            root = tk.Tk()
+            app = RobotApp(root, port, start_qwen=False)
+            try:
+                self.assertTrue(entered.wait(3))
+                app.close()
+            finally:
+                release.set()
+                app.close()
+                app.server_thread.join(timeout=3)
+                app.shutdown_thread.join(timeout=3)
+            self.assertFalse(app.server_thread.is_alive())
+            self.assertTrue(stopped.is_set(), "Uvicorn must shut down its lifespan and listener.")
+
     def test_hard_mode_collision_overlay_locks_movement_and_mission_load_recovers(self):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))

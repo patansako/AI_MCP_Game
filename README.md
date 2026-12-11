@@ -5,7 +5,7 @@ Japanese commands. Control the robot through the command field, manual buttons,
 or eight Model Context Protocol (MCP) tools. MCP lets an AI client call the
 game's tools and read their results.
 
-The local AI uses **Qwen3.5-4B Q4_K_M** through **llama.cpp**. LM Studio and
+The default local AI is **Qwen3.5-4B Q4_K_M** through **llama.cpp**. LM Studio and
 an OpenAI API key are not required. Model weights and runtime binaries are
 downloaded separately; they are not included in this repository.
 
@@ -13,14 +13,26 @@ downloaded separately; they are not included in this repository.
 
 - Animated 10 x 8 grid with targets and obstacles.
 - English and Japanese commands, tool execution logs, Send and Stop controls.
-- Five fixed bilingual challenges with movement-based scoring and local history.
+- Five bilingual robot tutorials with movement-based scoring and local history.
+- Eight bilingual civil engineering scenarios for roads, shoulders and drainage,
+  with repeated trials, plan replay and human review for open answers.
+- Separate model and bit/quantization selectors for installed GGUF files, plus Browse and Load.
+- Matched-task comparisons identify actual weight hashes, quantization and inference settings.
 - **Normal:** blocked movement stops, and another move can be attempted.
 - **Hard:** hitting an obstacle or crossing the grid boundary causes **GAME OVER**.
   Movement stays blocked until Reset or Load mission. The current AI request
   ends after a collision.
 - Local MCP endpoint at `http://127.0.0.1:8765/mcp`.
 
-## Setup on Windows
+## Portable Windows preview
+
+Extract the local preview ZIP and double-click **Start Game.bat**. The ZIP
+includes Python and Tcl/Tk, and manual play and local MCP work without model
+weights. For local AI, select an installed GGUF with **Browse**, then click
+**Load**. The current inference profile requires a compatible NVIDIA GPU and
+driver. See the [portable play and offline build instructions](AI_Robot_Control/PORTABLE.md).
+
+## Developer setup on Windows
 
 Use Python 3.11 or newer with Tcl/Tk installed. Development was tested with
 Python 3.13.9 and an NVIDIA GTX 1660 with 6 GB VRAM. The included runtime
@@ -86,11 +98,13 @@ Manual controls and MCP can run without the model or runtime:
 - Choose a challenge and language, then **Load mission** to prepare the board.
   Loading does not submit a command. Type the displayed instruction, or your
   own wording, then press Send.
+- For civil challenges **6–13**, choose **Load plan** and **Run ×3** to score
+  three trials using the displayed instruction. Use **Send** for civil free play.
 - Challenge scoring checks the selected challenge's fixed expectations. An
   unrelated custom command can be followed correctly and still fail that challenge.
 - **Stop** cancels movement and further tool calls. An in-flight model response
   may take up to its 90-second timeout to return.
-- Scores are saved locally in `mission_results.jsonl`, excluded from Git.
+- Scores are saved in `%LOCALAPPDATA%\AI_MCP_Game\mission_results.jsonl`.
 
 Mission history includes typed instructions and model answers. Logs, screenshots,
 local environments, model weights and runtime binaries are also excluded from Git.
@@ -103,6 +117,41 @@ unclear. This prompt rule does not guarantee perfect model compliance.
 
 Each Send starts a fresh conversation. Follow-ups such as "repeat that" lack
 the earlier command's context; conversation memory is not implemented.
+
+## Choose a model and bit setting
+
+The game scans `models/` and restores your last successfully loaded file. Select
+**Model**, select **Bits**, then click **Load**. Use **Browse** for a GGUF file
+elsewhere on your computer. Model inspection, hashing and loading run in the
+background. Each explicit Load and each command verifies the complete weight file
+with SHA256, which can take time. This detects changed weights even when file
+timestamps are preserved. The displayed total time includes this verification.
+
+Bits means the file's quantization, such as Q4_K_M or Q8_0. Only installed files
+are offered. A different bit setting requires a different weight file; the game
+does not download or convert models. Labels come from GGUF metadata rather than
+the filename. Unknown types are shown as unknown. Split models are unsupported.
+
+Wait for the current operation to finish before switching. Switching requires
+loading the mission again. Manual/MCP controls remain available after a model
+load failure. `--no-qwen` inspects the catalog but does not start a model unless
+you explicitly click Load. Selection settings are private local data, normally
+at `%LOCALAPPDATA%/AI_MCP_Game/selection.json`.
+
+GGUF format alone does not guarantee compatibility with this llama.cpp build,
+chat template or tool interface. Readiness means the runner loaded; tool support
+remains **unverified** until a successful tool interaction is observed. The only
+real model validated for this feature is the existing Qwen3.5-4B Q4_K_M file.
+
+Scored results retain their historical EN/JP totals. The extra **Matched** line
+compares the same task, exact instruction, board, language, difficulty, weight
+hash and settings. Errors/stopped/closed attempts remain in its counts. Older
+records without weight identity remain readable but are excluded from precise
+comparisons. This is not a general model leaderboard. Remote ChatGPT support
+and Blender challenges are planned separately.
+
+To score a challenge with a compatible MCP client on the same PC, use
+**External MCP…**. See the [scored session instructions](AI_Robot_Control/README.md#scored-external-mcp-on-this-pc).
 
 ## MCP tools
 
@@ -122,10 +171,12 @@ From `AI_Robot_Control`, on a Windows desktop with Tcl/Tk:
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-Latest local verification: **47 tests passed**. Tests cover the controller,
-desktop UI, MCP, scoring, cancellation and runner lifecycle. Model responses
-are simulated; this is not proof of live model language accuracy. Fresh-machine
-installation has not been validated in a clean environment.
+The latest Windows source check passed **105 tests**. The suite covers the controller,
+desktop UI, MCP, scoring, cancellation, model selection, runner lifecycle,
+offline packaging and history migration. Test fixtures simulate model responses.
+In a separate live check, Qwen3.5-4B Q4_K_M passed the English movement tutorial
+and the Japanese drainage-plan challenge. Clean Windows validation of the
+portable preview remains pending.
 
 See [the detailed game documentation](AI_Robot_Control/README.md) and
 [historical model experiments](qwen_test/README.md) for more context.
