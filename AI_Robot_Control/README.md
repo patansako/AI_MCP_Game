@@ -1,15 +1,16 @@
 # AI Robot Control
 
-Windows desktop robot simulation controlled manually, with local Qwen commands,
-or through eight MCP tools. The local command field uses Qwen3.5-4B Q4_K_M with
-a standalone llama.cpp runner. LM Studio is not used. No OpenAI API key or cloud model is required for local control.
-The optional ChatGPT connection described below is separate from local Qwen.
+Windows desktop app for testing AI instruction following through robot movement,
+civil plans and 3D object creation. The default local model is Qwen3.5-4B Q4_K_M
+with a standalone llama.cpp runner. ChatGPT comparisons use copied prompts and
+pasted replies. Local MCP clients can also control the robot and civil plans.
 
 ## Run
 
-For the portable preview, extract the full ZIP and double-click **Start Game.bat**.
-See [portable play and data instructions](PORTABLE.md). To run from source, use
-the developer setup below.
+For a locally built portable preview, extract the full ZIP and double-click
+**Start Game.bat**. ZIPs are excluded from this source repository.
+See [portable play and data instructions](PORTABLE.md). To run from source,
+follow the [developer setup](../README.md#developer-setup-on-windows).
 
 After following the setup instructions in the repository root README, run
 these commands from the repository root in PowerShell:
@@ -52,7 +53,7 @@ quantization, settings and capability profile. Do not publish local settings.
 
 ### Submit a command
 
-1. Wait for **Qwen3.5-4B 4-bit ready** above the command field.
+1. Wait for the selected model and quantization to show **ready** above the command field.
 2. Type a request, then press **Enter** or **Send**. For example:
    - `What is the robot's position?`
    - `Move three steps right.`
@@ -97,6 +98,8 @@ The AI chooses the parts, shapes, sizes and positions. The viewer draws only
 what the reply describes, including any mistakes. Change 1240 to 1680 and
 create it again to see which measurements changed. Editing the instruction
 clears the preview and disables export until you have a result.
+The lab starts with an empty instruction and preview. Selecting Tree, House or
+Car supplies an instruction. The model generates the geometry for each new run.
 
 **Custom** accepts up to 500 characters. Judge the match to your words in
 **Parts** and the preview. Its four checks cover only the part budget,
@@ -143,6 +146,7 @@ approximate a surface. Import with one unit per millimeter and Z up. These
 are concept meshes with separate, potentially overlapping components.
 They contain no parametric constraints, cutouts, materials or solid unions.
 Verify scale, placement and topology in your modeling software before reuse.
+Import into AutoCAD, Blender or another modeling tool has not been validated.
 
 The game saves prompts, raw replies, model details and checks privately to
 `%LOCALAPPDATA%\AI_MCP_Game\object_results.jsonl` next to the robot history.
@@ -313,29 +317,17 @@ The server listens only at **http://127.0.0.1:8765/mcp**. For another port:
 
 ## Environment and installation
 
-Python 3.11+ with Tcl/Tk is required.
-The official MCP SDK installed here is 2.1.1; its high-level server is named
-`MCPServer`, replacing `FastMCP` in SDK v1. Observed dependencies include
-Uvicorn 0.32.1 and Pydantic 2.13.4 (both installed through the existing environment).
-
-The current virtual environment deliberately reuses installed packages, without
-downloads or upgrades:
-
-```powershell
-py -3 -m venv --system-site-packages .venv
-.\.venv\Scripts\python.exe -c "import importlib.metadata as m; print(m.version('mcp'))"
-```
-
-For a different machine, installation requires network access and your approval:
+Python 3.11+ with Tcl/Tk is required. The dependency file pins MCP SDK 2.1.1.
+This code uses its `MCPServer` interface. Create an isolated environment from `AI_Robot_Control`.
+Installing the dependency requires network access.
 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-No installation or dependency upgrade was performed for this project. Reusing
-system packages is convenient for this offline experiment but does not isolate
-the app from later changes to those packages.
+Download the model and runtime separately using the
+[root setup guide](../README.md#1-download-the-model). They are excluded from Git.
 
 ## Controls
 
@@ -454,7 +446,10 @@ completed. Closing the app resolves active and queued commands as failed.
 | `tests/test_app.py` | Real Tk event loop and loopback HTTP client integration |
 | `tests/test_local_qwen.py` | Model tool execution, cancellation, validation and startup reuse |
 | `tests/test_model_settings.py` / `tests/test_model_ui.py` | Metadata/settings bounds and model-selection UI |
-| `.gitignore` | Excludes the environment and bytecode |
+| `objects3d.py` / `object_lab.py` | Object prompts, reply validation, checks, history and model submission |
+| `object_mesh.py` / `object_view.py` | Surface mesh export and rotatable preview |
+| `tests/test_object_lab.py` | Empty startup, fresh replies, parsing, checks and exports |
+| `.gitignore` | Excludes environments, local settings, histories, exports, weights, binaries and logs |
 
 Tools: `get_state`, `move`, `move_to`, `set_target`, `add_obstacle`,
 `remove_obstacle`, `get_distance_to_target`, `reset`. Read-only annotations identify
@@ -486,10 +481,9 @@ Run from the project directory:
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-No pre-existing project AGENTS.md, lint command or typecheck command was present.
-Desktop tests require an unlocked Windows desktop and access to the Tcl/Tk runtime.
-The Codex sandbox failed to initialize Tcl even though its files existed; running
-the same suite outside that sandbox allowed the desktop/HTTP test to run.
+No separate lint or typecheck command is documented. Desktop tests require an
+unlocked Windows desktop, access to the Tcl/Tk runtime and local loopback sockets.
+Restricted environments may prevent desktop tests from starting.
 
 The automated checks cover controller behavior and local SDK/HTTP execution.
 They do not test natural-language interpretation. Record real ChatGPT evidence

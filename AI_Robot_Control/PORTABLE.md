@@ -13,10 +13,11 @@ compatible NVIDIA GPU and driver. The Windows x64 preview was built for the
 game's existing Qwen3.5-4B Q4_K_M profile. A different model's tool support
 has to be tested independently.
 
-Choose challenges **1–5** for robot tutorials or **6–13** for civil plans.
+Choose challenges **1–5** or **14–17** for robot tests, or **6–13** for civil plans.
 Select **EN** or **JP**. For civil plans, click **Load plan**, then **Run once**
 or **Run ×3** after loading a model. Open **History, replay & review** to see
 your attempts.
+Use **Robot scorecard** to review robot attempts.
 
 In **3D Object Lab**, type your own description and choose **Create with local AI**
 or **Use ChatGPT…** to paste a reply. Inspect and rotate the result. Save DXF or

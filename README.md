@@ -1,9 +1,18 @@
 # AI_MCP_Game
 
-A Windows robot game for testing how a local AI model follows English and
-Japanese commands. Control the robot through the command field, manual buttons,
-or eight Model Context Protocol (MCP) tools. MCP lets an AI client call the
-game's tools and read their results.
+A Windows desktop app for exploring how well AI follows English and Japanese
+instructions. Test robot movement, civil plans and object creation with a local
+model, or compare replies copied from ChatGPT.
+
+In **3D Object Lab**, describe an object in your own words. The model chooses
+its parts, shapes, dimensions and positions, and the app renders its reply.
+The workspace starts empty. Saved replies are available through History.
+Inspect the result, change an instruction and generate again to test what the
+model understood. Export concept geometry as DXF or OBJ for further modeling.
+
+The robot can also be controlled manually or through eight Model Context
+Protocol (MCP) tools. MCP lets an AI client call the game's tools and read
+their results.
 
 The default local AI is **Qwen3.5-4B Q4_K_M** through **llama.cpp**. LM Studio and
 an OpenAI API key are not required. Model weights and runtime binaries are
@@ -29,8 +38,9 @@ downloaded separately; they are not included in this repository.
 
 ## Portable Windows preview
 
-Extract the local preview ZIP and double-click **Start Game.bat**. The ZIP
-includes Python and Tcl/Tk, and manual play and local MCP work without model
+Portable ZIPs are built locally and are excluded from this source repository.
+To use a preview you have built, extract it and double-click **Start Game.bat**.
+The ZIP includes Python and Tcl/Tk, and manual play and local MCP work without model
 weights. For local AI, select an installed GGUF with **Browse**, then click
 **Load**. The current inference profile requires a compatible NVIDIA GPU and
 driver. See the [portable play and offline build instructions](AI_Robot_Control/PORTABLE.md).
@@ -154,8 +164,9 @@ Scored results retain their historical EN/JP totals. The extra **Matched** line
 compares the same task, exact instruction, board, language, difficulty, weight
 hash and settings. Errors/stopped/closed attempts remain in its counts. Older
 records without weight identity remain readable but are excluded from precise
-comparisons. This is not a general model leaderboard. Remote ChatGPT support
-and Blender challenges are planned separately.
+comparisons. These measurements apply to the selected tasks and settings.
+ChatGPT comparisons currently use manual copy-and-paste. Direct remote access
+and a Blender integration have not been verified.
 
 To score a challenge with a compatible MCP client on the same PC, use
 **External MCP…**. See the [scored session instructions](AI_Robot_Control/README.md#scored-external-mcp-on-this-pc).
@@ -178,12 +189,18 @@ From `AI_Robot_Control`, on a Windows desktop with Tcl/Tk:
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-The suite covers the controller,
-desktop UI, MCP, scoring, cancellation, model selection, runner lifecycle,
+The suite covers the controller, desktop UI, MCP, scoring, cancellation,
+object reply validation and export, model selection, runner lifecycle,
 offline packaging and history migration. Test fixtures simulate model responses.
 In a separate live check, Qwen3.5-4B Q4_K_M passed the English movement tutorial
 and the Japanese drainage-plan challenge. Clean Windows validation of the
 portable preview remains pending.
+
+Custom object checks cover basic geometry. They do not judge whether every
+detail of the instruction was understood. Inspect Parts and Reply alongside
+the preview. DXF and OBJ contain surface meshes, with no parametric constraints
+or guaranteed solid geometry. Import into AutoCAD or another modeling tool
+has not been validated.
 
 See [the detailed game documentation](AI_Robot_Control/README.md) and
 [historical model experiments](qwen_test/README.md) for more context.

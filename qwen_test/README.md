@@ -4,6 +4,11 @@
 below describe the earlier LM Studio experiment; see the standalone section at
 the end for current runtime validation. Existing model weights are reused.
 
+This is a historical experiment report. Test counts and timings describe the
+runs recorded below. Raw results, logs and screenshots mentioned here are local
+artifacts excluded from GitHub. Use the [current setup and test instructions](../README.md)
+for the app, including 3D Object Lab.
+
 Tested on 2026-12-10 using the existing LM Studio 0.4.3+2 installation and
 its selected CUDA 12 llama.cpp runtime 2.3.0. No software dependencies were
 installed or upgraded. Game source files were not changed.
@@ -41,6 +46,7 @@ documented command below was then run from the correct project directory.
 
 ## Repeat
 
+The current harness uses the game's standalone llama.cpp endpoint.
 Start `AI_Robot_Control/run.bat` and wait for Qwen ready. From a second terminal
 at the workspace root (leave the game idle), run:
 
