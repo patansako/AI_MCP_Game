@@ -18,6 +18,11 @@ Select **EN** or **JP**. For civil plans, click **Load plan**, then **Run once**
 or **Run ×3** after loading a model. Open **History, replay & review** to see
 your attempts.
 
+In **3D Object Lab**, type your own description and choose **Create with local AI**
+or **Use ChatGPT…** to paste a reply. Inspect and rotate the result. Save DXF or
+OBJ for surface geometry in millimeters with Z up. The lab saves prompts,
+replies and test results in `object_results.jsonl` in the same data folder.
+
 Personal data lives in `%LOCALAPPDATA%\AI_MCP_Game` (fallback
 `~/.ai_mcp_game/AI_MCP_Game`). The folder contains `selection.json`,
 `mission_results.jsonl` and `llama-server.log` after use. Source installations

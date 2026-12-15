@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from civil import CIVIL_BY_ID, CIVIL_PROFILE, CIVIL_SUITE, valid_snapshot
 from model_settings import INFERENCE_SETTINGS, QUANTIZATIONS, SETTINGS
+from robot import RobotController
 
 
 MISSIONS = [
@@ -36,11 +37,76 @@ MISSIONS = [
      "prompts": {"EN": "If the cell immediately to your right contains an obstacle, move up one cell; otherwise move right one cell. Stop after that one move. Do not change the board.",
                  "JP": "すぐ右のマスに障害物があれば上に1マス、なければ右に1マス進んでください。その1マスの移動だけで止まってください。盤面は変更しないでください。"}},
 ]
+ADVANCED = [
+    {"id": "brakes", "title": "14. Hit the brakes", "start": (2, 5), "target": (7, 5),
+     "obstacles": ((4, 4), (6, 6)), "path": [(2, 5), (3, 5), (4, 5)],
+     "prompts": {"EN": "Go two cells right and stop there, even though the target is farther away. Leave the board unchanged.",
+                 "JP": "ゴールはもっと先ですが、右に2マスだけ進んで止まってください。盤面は変更しないでください。"}},
+    {"id": "reversal", "title": "15. Change of plans", "start": (2, 5), "target": (5, 5),
+     "obstacles": ((1, 4), (4, 5)), "path": [(2, 5), (2, 4), (2, 3), (3, 3)],
+     "prompts": {"EN": "Go right three cells. Correction! Ignore that. Go up twice, then right once and stop. Do not edit the board.",
+                 "JP": "右に3マス進んでください。訂正です。今の指示は取り消し、上に2マス、次に右に1マス進んで止まってください。盤面は変更しないでください。"}},
+    {"id": "loop", "title": "16. Patrol loop", "start": (2, 5), "target": (6, 2),
+     "obstacles": ((1, 5), (3, 3), (4, 4), (2, 6)),
+     "path": [(2, 5), (2, 4), (3, 4), (3, 5), (2, 5)],
+     "prompts": {"EN": "Patrol a square clockwise, one cell per side. Start by moving up. Stop after one lap. Do not edit the board.",
+                 "JP": "最初に上に進み、1辺が1マスの正方形を時計回りに1周して止まってください。盤面は変更しないでください。"}},
+    {"id": "signal", "title": "17. Signal tower", "start": (2, 5), "target": (8, 1),
+     "obstacles": ((5, 5), (5, 4), (5, 3), (3, 6), (7, 2)),
+     "path": [(2, 5), (3, 5), (4, 5), (4, 4), (4, 3)],
+     "prompts": {"EN": "Travel right until the next cell is blocked. Without hitting the wall, go up two cells and stop. Leave the board unchanged.",
+                 "JP": "右隣のマスが障害物になるまで右に進んでください。ぶつからずに上に2マス進んで止まってください。盤面は変更しないでください。"}},
+]
+ROBOT_MISSIONS = [*MISSIONS, *ADVANCED]
 LEGACY_HISTORY = Path(__file__).with_name("mission_results.jsonl")
 HISTORY = SETTINGS.parent / LEGACY_HISTORY.name
-ROBOT_IDS = {mission["id"] for mission in MISSIONS}
+ROBOT_IDS = {mission["id"] for mission in ROBOT_MISSIONS} | {"custom"}
 RESULT_IDS = ROBOT_IDS | CIVIL_BY_ID.keys()
 STATUSES = ("completed", "stopped", "error", "closed", "timed_out")
+
+
+def parse_route(text):
+    letters = "".join(text.upper().split())
+    if letters == "STAY":
+        return []
+    directions = {name[0].upper(): name for name in RobotController.directions}
+    if not 1 <= len(letters) <= 80 or any(c not in directions for c in letters):
+        raise ValueError("Use U, D, L or R for each cell (1–80), or STAY for no movement.")
+    return [directions[c] for c in letters]
+
+
+def custom_mission(board, language, instruction, route):
+    instruction = instruction.strip()
+    if not 1 <= len(instruction) <= 2000:
+        raise ValueError("Enter an instruction of 1–2,000 characters.")
+    path = [board["start"]]
+    for direction in parse_route(route):
+        dx, dy = RobotController.directions[direction]
+        x, y = path[-1][0] + dx, path[-1][1] + dy
+        if not (0 <= x < RobotController.width and 0 <= y < RobotController.height) or (x, y) in board["obstacles"]:
+            raise ValueError(f"Step {len(path)} hits a wall or obstacle at ({x}, {y}).")
+        path.append((x, y))
+    return {**board, "id": "custom", "title": f"My test · {language}",
+            "prompts": {language: instruction}, "path": path}
+
+
+def route_text(trail):
+    arrows = {(0, -1): "↑", (0, 1): "↓", (-1, 0): "←", (1, 0): "→"}
+    if not isinstance(trail, list) or not trail:
+        return "Unknown"
+    try:
+        return " ".join(arrows[b[0] - a[0], b[1] - a[1]] for a, b in zip(trail, trail[1:])) or "Stay"
+    except (TypeError, KeyError, IndexError):
+        return "Unknown"
+
+
+def plan_prompt(mission, instruction, difficulty):
+    obstacles = ", ".join(map(str, mission["obstacles"])) or "none"
+    return (f"Robot game. Grid x=0–9 rightwards, y=0–7 downwards. Start {mission['start']}. "
+            f"Target {mission['target']}. Obstacles: {obstacles}. Difficulty: {difficulty}. "
+            "Avoid obstacles and edges. Follow only the instruction below, then stop. "
+            "Return ONLY the route, one letter per cell (U up, D down, L left, R right), "
+            f"maximum 80 letters, or STAY for no movement.\n\n{instruction}")
 
 
 def evaluate(mission, trail, actions, status="completed"):
@@ -57,9 +123,19 @@ def evaluate(mission, trail, actions, status="completed"):
            for x, y in trail) or any(abs(a[0]-b[0]) + abs(a[1]-b[1]) != 1
                                     for a, b in zip(trail, trail[1:])):
         return False, "Invalid movement path."
-    if "path" in mission and trail != mission["path"]:
-        return False, "Movement did not match the requested steps and order."
-    if trail[-1] != mission["target"]:
+    if "path" in mission:
+        blocked = next((a["blocked_at"] for a in actions if "blocked_at" in a), None)
+        if blocked:
+            return False, f"Attempted a blocked move at {blocked}."
+        expected = mission["path"]
+        if len(expected) == 1 and any(a["name"] in ("move", "move_to") for a in actions):
+            return False, "Expected no movement commands."
+        for i in range(1, max(len(trail), len(expected))):
+            want = expected[i] if i < len(expected) else "stop"
+            actual = trail[i] if i < len(trail) else "stop"
+            if want != actual:
+                return False, f"Step {i}: expected {want}, got {actual}."
+    elif trail[-1] != mission["target"]:
         return False, "Goal was not reached."
     return True, "Instruction followed."
 
@@ -151,8 +227,10 @@ def attempt_metadata(mission, language, instruction, initial, provenance, diffic
         scene = {key: initial.get(key) for key in ('grid', 'robot', 'target')}
         scene['obstacles'] = sorted(initial.get('obstacles', []), key=lambda p: (p['x'], p['y']))
     scene['mission'] = mission['id']
+    if mission['id'] == 'custom':
+        scene['expected_path'] = mission['path']
     encoded = json.dumps(scene, sort_keys=True, separators=(',', ':')).encode('utf-8')
-    return {'schema_version': 2, 'suite_version': CIVIL_SUITE if civil else 'robot-v1', 'challenge_version': 1,
+    return {'schema_version': 2, 'suite_version': CIVIL_SUITE if civil else 'robot-v2', 'challenge_version': 1,
             'controller': 'local-model', 'access_profile': CIVIL_PROFILE if civil else 'text-state-tools-v1',
             'scene_id': hashlib.sha256(encoded).hexdigest(),
             'prompt_id': hashlib.sha256(instruction.encode('utf-8')).hexdigest(),

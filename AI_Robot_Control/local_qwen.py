@@ -26,13 +26,18 @@ SERVER = BASE / "runtime/llama-server.exe"
 WEIGHTS = BASE.parent / "models/Qwen3.5-4B" / MODEL_FILE
 LOG = SETTINGS.parent / "llama-server.log"
 _MODEL_CACHE = {}
+OBJECT_SETTINGS = {"max_tokens": 1536, "chat_template_kwargs": {"enable_thinking": False}}
 
 
 def predict(model, messages, tools):
+    payload = {"model": model, "messages": messages, "temperature": 0,
+               "max_tokens": INFERENCE_SETTINGS["max_tokens"], "stream": False}
+    if tools is not None:
+        payload.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
+    else:
+        payload.update(OBJECT_SETTINGS)
     request = urllib.request.Request(API + "/v1/chat/completions",
-        json.dumps({"model": model, "messages": messages, "tools": tools,
-                    "tool_choice": "auto", "parallel_tool_calls": False,
-                    "temperature": 0, "max_tokens": 768, "stream": False}).encode(),
+        json.dumps(payload).encode(),
         {"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=90) as response:
@@ -173,7 +178,7 @@ class QwenAgent:
         self.cancelled.set()
         self._stop_process()
 
-    def execute(self, prompt, attempt_id=None, tool_server=None):
+    def execute(self, prompt, attempt_id=None, tool_server=None, *, text_only=False):
         """Run one request using queue events only; never retain the Tk window."""
         status = 'Model ready'
         try:
@@ -194,7 +199,10 @@ class QwenAgent:
                         return
                 if not accepted.result():
                     return
-            asyncio.run(self.run(prompt) if tool_server is None else self.run(prompt, tool_server))
+            if text_only:
+                self.generate_text(prompt)
+            else:
+                asyncio.run(self.run(prompt) if tool_server is None else self.run(prompt, tool_server))
             if self.cancelled.is_set():
                 status = 'Model stopped - inspect the board before continuing'
         except Exception as error:
@@ -211,6 +219,21 @@ class QwenAgent:
                 status = 'Model command failed - see log'
         finally:
             self.emit('finished', status)
+
+    def generate_text(self, prompt):
+        """One object proposal. No tools, board state or previous replies."""
+        with self.operation_lock:
+            if self.cancelled.is_set():
+                return
+            choice = predict(self.model, [{"role": "user", "content": prompt}], None)["choices"][0]
+            if self.cancelled.is_set():
+                return
+            if choice.get("finish_reason") != "stop":
+                raise RuntimeError("Incomplete model response. Try requesting fewer parts.")
+            answer = choice["message"].get("content")
+            if not isinstance(answer, str):
+                raise ValueError("Expected a text response.")
+            self.emit("answer", answer)
 
     def _stop_process(self):
         with self.process_lock:

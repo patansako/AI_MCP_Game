@@ -1,11 +1,204 @@
-"""Plan-view rendering and a history window for civil attempts."""
+"""Challenge editors, scorecards and civil plan rendering."""
 
 from statistics import median
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
 from civil import CIVIL_BY_ID, FEATURE_LABELS, HEIGHT, WIDTH
-from missions import civil_comparison_rows, save_review
+from missions import (ROBOT_IDS, ROBOT_MISSIONS, civil_comparison_rows, custom_mission,
+                      parse_route, plan_prompt, route_text, save_review)
+
+
+def robot_dialog(root, title):
+    window = tk.Toplevel(root)
+    window.title(title)
+    window.transient(root)
+    window.configure(bg="#10151f")
+    body = ttk.Frame(window, padding=18)
+    body.pack(fill="both", expand=True)
+    window.grab_set()
+    return body
+
+
+def build_test(root, mission, language, create):
+    body = robot_dialog(root, "Create a robot test")
+    window = body.winfo_toplevel()
+    ttk.Label(body, text=f"Your instruction   /   {language}", style="Section.TLabel").pack(anchor="w")
+    command = ttk.Entry(body, width=72, font=("Segoe UI", 11))
+    command.pack(fill="x", pady=(5, 12))
+    ttk.Label(body, text="Secret route   ·   Only the game sees this answer", style="Section.TLabel").pack(anchor="w")
+    ttk.Label(body, text="Use one letter per cell, or STAY for no moves. Board edits always fail.",
+              style="Muted.TLabel").pack(anchor="w")
+    route = tk.StringVar(master=body)
+    ttk.Entry(body, textvariable=route).pack(fill="x", pady=5)
+    buttons = ttk.Frame(body)
+    buttons.pack(anchor="w")
+    for label, letter in (("←  L", "L"), ("↑  U", "U"), ("↓  D", "D"), ("→  R", "R")):
+        ttk.Button(buttons, text=label, command=lambda c=letter: route.set(route.get() + c)).pack(side="left", padx=2)
+    ttk.Button(buttons, text="Stay", command=lambda: route.set("STAY")).pack(side="left", padx=2)
+    ttk.Button(buttons, text="Undo", command=lambda: route.set(route.get()[:-1])).pack(side="left", padx=2)
+    ttk.Button(buttons, text="Clear", command=lambda: route.set("")).pack(side="left", padx=2)
+    canvas = tk.Canvas(body, width=300, height=240, bg="#192231", highlightthickness=0)
+    canvas.pack(pady=(12, 4))
+    notice = tk.StringVar(master=body)
+    ttk.Label(body, textvariable=notice, wraplength=540).pack(pady=4)
+
+    def preview(*_):
+        canvas.delete("all")
+        for y in range(8):
+            for x in range(10):
+                point = x, y
+                color = "#894d3c" if point in mission["obstacles"] else "#202e41"
+                canvas.create_rectangle(30*x, 30*y, 30*x+30, 30*y+30, fill=color, outline="#10151f")
+                if point in (mission["start"], mission["target"]):
+                    canvas.create_text(30*x+15, 30*y+15, text="S" if point == mission["start"] else "T",
+                                       fill="#ffffff", font=("Segoe UI", 12, "bold"))
+        try:
+            path = custom_mission(mission, language, "preview", route.get())["path"]
+        except ValueError as error:
+            notice.set(str(error))
+            return
+        for (x, y), (a, b) in zip(path, path[1:]):
+            canvas.create_line(30*x+15, 30*y+15, 30*a+15, 30*b+15, arrow="last", width=2, fill="#68dfaf")
+        notice.set(f"Start {path[0]}   •   {len(path)-1} steps   •   Stop at {path[-1]}   •   T = target")
+
+    def load():
+        try:
+            test = custom_mission(mission, language, command.get(), route.get())
+        except ValueError as error:
+            notice.set(str(error))
+            return
+        if create(test):
+            window.destroy()
+        else:
+            notice.set("Wait for the current move or model to finish.")
+
+    route.trace_add("write", preview)
+    preview()
+    ttk.Button(body, text="Load my test", style="Accent.TButton", command=load).pack(fill="x", pady=4)
+    command.focus_set()
+    return window
+
+
+def chatgpt_dialog(root, mission, language, difficulty, instruction, run):
+    body = robot_dialog(root, "Play via ChatGPT")
+    window = body.winfo_toplevel()
+    prompt = plan_prompt(mission, instruction, difficulty)
+    ttk.Label(body, text=f"{mission['title']}   /   {language}   /   {difficulty}", style="Section.TLabel").pack(anchor="w")
+    ttk.Label(body, text="1   Copy this prompt and send it in ChatGPT. The game sends nothing online.").pack(anchor="w", pady=6)
+    box = tk.Text(body, width=70, height=9, wrap="word", relief="flat", padx=10, pady=8,
+                  bg="#192231", fg="#e6edf7", font=("Segoe UI", 10))
+    box.insert("1.0", prompt)
+    box.configure(state="disabled")
+    box.pack(fill="both", expand=True)
+    notice = tk.StringVar(master=body)
+
+    def copy():
+        window.clipboard_clear()
+        window.clipboard_append(prompt)
+        notice.set("Copied. Paste the reply below, then run the route.")
+
+    ttk.Button(body, text="Copy prompt", command=copy).pack(anchor="w", pady=6)
+    ttk.Label(body, text="2   Paste the reply. Use only U, D, L, R or STAY.").pack(anchor="w", pady=(8, 4))
+    reply = ttk.Entry(body, font=("Consolas", 12))
+    reply.pack(fill="x")
+    ttk.Label(body, text="Running restores this board. History labels pasted routes as unverified.",
+              style="Muted.TLabel").pack(anchor="w", pady=4)
+    ttk.Label(body, textvariable=notice).pack(anchor="w", pady=(0, 6))
+
+    def play():
+        try:
+            directions = parse_route(reply.get())
+        except ValueError as error:
+            notice.set(str(error))
+            return
+        if run(mission, language, difficulty, instruction, directions):
+            window.destroy()
+        else:
+            notice.set("Check the current selection and wait for movement to finish.")
+
+    ttk.Button(body, text="Run & score", style="Accent.TButton", command=play).pack(fill="x")
+    reply.focus_set()
+    return window
+
+
+def player_name(row):
+    if row.get("controller") == "pasted-route":
+        return "ChatGPT · pasted"
+    if row.get("controller") == "external-mcp":
+        return f"MCP · {row.get('model', 'unknown')}"
+    info = row.get("provenance")
+    if isinstance(info, dict):
+        return f"{info.get('name', 'Local')} {info.get('quantization', '')}"
+    return str(row.get("model") or "Unknown")
+
+
+def show_robot_history(root, results):
+    body = robot_dialog(root, "Robot scorecard")
+    window = body.winfo_toplevel()
+    titles = {m["id"]: m["title"] for m in ROBOT_MISSIONS}
+    rows = [r for r in reversed(results) if r["mission"] in ROBOT_IDS]
+    ttk.Label(body, text="Robot scorecard", style="Section.TLabel").pack(anchor="w")
+    for language in ("EN", "JP"):
+        local = [r for r in rows if r["language"] == language and r.get("controller") == "local-model"]
+        cleared = {r["mission"] for r in local if r["passed"] and r["mission"] in titles}
+        completed = [r for r in local if r["status"] == "completed"]
+        errors = sum(r["status"] in ("error", "timed_out") for r in local)
+        canceled = len(local) - len(completed) - errors
+        ttk.Label(body, text=f"{language}   •   Local models   {len(cleared)}/{len(titles)} missions cleared"
+                  f"   •   {sum(r['passed'] for r in completed)}/{len(completed)} completed runs passed"
+                  f"   •   {errors} errors   •   {canceled} canceled").pack(anchor="w")
+    if not rows:
+        ttk.Label(body, text="Load a robot mission and play a round to see your routes here.").pack(pady=18)
+        return window
+    same = tk.BooleanVar(master=body)
+    table = ttk.Treeview(body, columns=("mission", "language", "player", "outcome", "route"), show="headings", height=8)
+    for key, title, width in (("mission", "Mission", 185), ("language", "Mode", 96), ("player", "Player", 205),
+                              ("outcome", "Result", 90), ("route", "Actual route", 180)):
+        table.heading(key, text=title)
+        table.column(key, width=width)
+    details = tk.Text(body, height=10, width=76, bg="#192231", fg="#e6edf7", wrap="word",
+                      font=("Segoe UI", 10), relief="flat", padx=10, pady=8)
+
+    def describe(_event=None):
+        if not table.selection():
+            return
+        row = rows[int(table.selection()[0])]
+        expected = route_text(row.get("expected_path"))
+        if row["mission"] == "detour":
+            expected = "Any valid path to (5, 5)"
+        details.configure(state="normal")
+        details.delete("1.0", "end")
+        details.insert("end", f"{player_name(row)}   •   {row.get('timestamp', '')}\n"
+                       f"{row.get('instruction', '')}\n\nExpected   {expected}\nActual        {route_text(row.get('trail'))}\n"
+                       f"{row.get('reason', '')}   {row.get('error', '')}\nReply   {row.get('answer', '')}")
+        details.configure(state="disabled")
+
+    def populate():
+        selected = table.selection()
+        index = int(selected[0]) if selected else 0
+        fields = ("mission", "language", "difficulty", "scene_id", "prompt_id", "suite_version", "challenge_version")
+        table.delete(*table.get_children())
+        for i, row in enumerate(rows):
+            if same.get() and i != index and any(not row.get(k) or row[k] != rows[index].get(k) for k in fields):
+                continue
+            verdict = ("PASS" if row["passed"] else "FAIL") if row["status"] == "completed" else row["status"]
+            table.insert("", "end", iid=str(i), values=(titles.get(row["mission"], "My test"),
+                         f"{row['language']} · {row.get('difficulty', '?')}", player_name(row), verdict,
+                         route_text(row.get("trail"))))
+        table.selection_set(str(index))
+        table.see(str(index))
+        describe()
+
+    ttk.Checkbutton(body, text="Only this task, board, instruction and difficulty", variable=same,
+                    command=populate).pack(anchor="w", pady=8)
+    table.pack(fill="both", expand=True)
+    table.bind("<<TreeviewSelect>>", describe)
+    ttk.Label(body, text="Pasted and external runs are unverified. Tools and model settings may differ.",
+              style="Muted.TLabel").pack(anchor="w", pady=6)
+    details.pack(fill="both", expand=True)
+    populate()
+    return window
 
 
 def draw_plan(canvas, left, top, cell, features):

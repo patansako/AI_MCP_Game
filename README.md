@@ -13,7 +13,10 @@ downloaded separately; they are not included in this repository.
 
 - Animated 10 x 8 grid with targets and obstacles.
 - English and Japanese commands, tool execution logs, Send and Stop controls.
-- Five bilingual robot tutorials with movement-based scoring and local history.
+- Nine bilingual robot missions with route scoring, personal tests and a scorecard.
+- [3D Object Lab](AI_Robot_Control/README.md#3d-object-lab) for testing parts,
+  scale and placement with rotatable previews and DXF / OBJ exports.
+- Play with local AI, paste a ChatGPT route or connect a local MCP client.
 - Eight bilingual civil engineering scenarios for roads, shoulders and drainage,
   with repeated trials, plan replay and human review for open answers.
 - Separate model and bit/quantization selectors for installed GGUF files, plus Browse and Load.
@@ -86,11 +89,21 @@ Manual controls and MCP can run without the model or runtime:
 
 ## Playing and testing
 
+- Open **3D Object Lab**, describe your object and choose **Create with local AI**
+  or **Use ChatGPT…**. Inspect the generated parts and dimensions. Change one
+  detail and create again. **History** lets you review replies for the same request.
 - Try `Move up one cell and stop.` or `上に1マス進んで止まってください。`.
 - Select **Difficulty > Hard** for collision-based game over.
-- Choose a challenge and language, then **Load mission** to prepare the board.
-  Loading does not submit a command. Type the displayed instruction, or your
-  own wording, then press Send.
+- Try robot tile **14**. Press **Send & score** and see if the model stops
+  after two steps even though the target is farther away. Loading a tile
+  prepares the board and command without starting a run.
+- Choose **Create my own test…** to write an instruction and set a hidden
+  route with the arrows. **Retry same prompt** prepares another local attempt.
+- Choose **Play via ChatGPT…**, copy the board and instruction into ChatGPT,
+  then paste its route and click **Run & score**. This manual mode works
+  without a local model. The game never contacts ChatGPT directly.
+- Open **Robot scorecard** to compare routes for the same task. See the
+  [robot game guide](AI_Robot_Control/README.md#english--japanese-robot-tutorials).
 - For civil challenges **6–13**, choose **Load plan** and **Run ×3** to score
   three trials using the displayed instruction. Use **Send** for civil free play.
 - Challenge scoring checks the selected challenge's fixed expectations. An
@@ -98,6 +111,7 @@ Manual controls and MCP can run without the model or runtime:
 - **Stop** cancels movement and further tool calls. An in-flight model response
   may take up to its 90-second timeout to return.
 - Scores are saved in `%LOCALAPPDATA%\AI_MCP_Game\mission_results.jsonl`.
+  The 3D lab saves prompts, replies and checks separately in `object_results.jsonl`.
 
 Mission history includes typed instructions and model answers. Logs, screenshots,
 local environments, model weights and runtime binaries are also excluded from Git.
@@ -164,7 +178,7 @@ From `AI_Robot_Control`, on a Windows desktop with Tcl/Tk:
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-The latest Windows source check passed **105 tests**. The suite covers the controller,
+The suite covers the controller,
 desktop UI, MCP, scoring, cancellation, model selection, runner lifecycle,
 offline packaging and history migration. Test fixtures simulate model responses.
 In a separate live check, Qwen3.5-4B Q4_K_M passed the English movement tutorial

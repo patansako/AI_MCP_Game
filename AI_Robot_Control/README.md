@@ -89,27 +89,124 @@ are rejected while a command runs; switching difficulty does not revive a lost g
 Mission results record difficulty, and a collision fails the attempt even if the
 robot passed through the goal before hitting something.
 
+### 3D Object Lab
+
+Open **3D Object Lab** and type your instruction in the empty field. Try
+`Create a table 1240 mm wide with four square legs.` Choose **Create with local AI**.
+The AI chooses the parts, shapes, sizes and positions. The viewer draws only
+what the reply describes, including any mistakes. Change 1240 to 1680 and
+create it again to see which measurements changed. Editing the instruction
+clears the preview and disables export until you have a result.
+
+**Custom** accepts up to 500 characters. Judge the match to your words in
+**Parts** and the preview. Its four checks cover only the part budget,
+ground level, connected bounds and duplicate geometry.
+
+For repeatable tests, the **Prompt** menu offers English and Japanese
+instructions for **Tree**, **House** and **Car**. Selecting one fills the text
+field only. Editing it switches to **Custom**.
+
+- **Discovery** gives the object name and the common modeling conventions.
+  Look for meaningful parts, plausible scale and how the parts fit together.
+- **Precision** gives specific measurements. For example, the car needs a
+  4200 × 1800 mm body and axles 2600 mm apart. A model can remember all four
+  wheels and still turn them the wrong way or leave them floating.
+
+With a loaded model, the game sends one text request
+without robot tools, previous conversation, examples or scoring rules. The
+object request allows 1536 output tokens. A token is a small unit of model
+text. Incomplete or invalid replies are unscored. **Stop** discards the pending
+attempt when the worker finishes. The robot mission stays separate.
+
+For a manual comparison, choose **Use ChatGPT…**, copy the request to a
+fresh chat, paste the reply and choose **Build & check**. The game labels
+pasted replies as unverified. Choose a saved reply explicitly in **History**
+to review a previous attempt for the same prompt and test. A new run always
+requests fresh geometry. Drag to rotate or select a
+fixed view. Check **Parts**, **Reply** and **Prompt** to diagnose mistakes.
+
+The game requests up to 18 parts. Each JSON row contains a name, shape,
+X, Y, Z, width, depth and height. All lengths use millimeters. X and Y locate
+the center of the footprint, Z measures the bottom above ground. The viewer
+can show up to 40 parts so you can inspect a budget overrun. Only validated
+geometry is rendered. The game never executes the reply as code.
+
+Checks use common English part names and simple geometric rules. Contact means
+the boxes enclosing two parts touch or overlap within 1 mm. Exact measurement
+checks allow 1 mm of deviation. Alternative names, unusual designs, holes and
+curved surfaces can fool these checks. Inspect the actual shape and repeat
+trials before drawing conclusions about a model.
+
+**Save DXF** exports R12 3DFACE surfaces by part layer. **Save OBJ** exports
+polygon surfaces grouped by part. A mesh is a collection of flat faces that
+approximate a surface. Import with one unit per millimeter and Z up. These
+are concept meshes with separate, potentially overlapping components.
+They contain no parametric constraints, cutouts, materials or solid unions.
+Verify scale, placement and topology in your modeling software before reuse.
+
+The game saves prompts, raw replies, model details and checks privately to
+`%LOCALAPPDATA%\AI_MCP_Game\object_results.jsonl` next to the robot history.
+
 ### English / Japanese robot tutorials
 
-Choose a **CHALLENGE**, select **EN** or **JP**, then click **Load mission**.
-This only restores the fixed board; it does not send anything to Qwen or move the robot.
-Type your instruction into **Your command**, then press **Send** or **Enter** to
-start the scored attempt. You can use the displayed instruction as a reference.
-Changing the challenge or language only updates the reference; click Load mission
-again to prepare that selection. Manual board changes cancel the prepared attempt
-and return to free play. The language pair starts from identical conditions. Five missions test
-exact movement, action order, obstacle avoidance and both branches of a conditional.
-Free play still accepts your own English or Japanese commands; it is not scored.
+Select **EN** or **JP**, then click a numbered tile to load the board and fill in
+the instruction. Read or rephrase it, then press **Send & score** or **Enter**.
+**Load mission** restores the board without filling the command field.
+**Use prompt** also fills the command field. Loading never starts movement.
+Manual edits cancel a prepared test. **Send · free play** runs an unscored command.
+
+Missions 1–5 cover distance, order, detours and conditional movement. Missions
+14–17 test stopping short of a target, handling a correction, completing one
+clockwise lap and stopping before an obstacle. Missions 6–13 use civil plans.
+Green tiles track local model clears across models for the selected language.
+The blue tile marks the selection.
+
+#### Make your own test
+
+Select a robot mission with the board layout you want. **Create my own test…**
+uses its starting board, ignoring manual edits. Write your instruction and use
+the arrows to define the exact route. For example, “Move up once, then right
+twice and stop” has route `URR`. Use `STAY` for an instruction that forbids
+movement. Board edits always fail. The game checks actions and positions.
+It cannot judge the quality of a spoken answer or decide if the route you
+entered represents your words correctly.
+
+**Load my test** prepares the round. The current custom test stays in the
+mission list until you create another or close the game. The instruction,
+expected route and actual movements are saved locally after a scored run.
+Only the instruction and normal board information are available to the model.
+
+#### Play via ChatGPT
+
+Open **Play via ChatGPT…** and review the prompt. For a loaded mission it uses
+your nonempty command. After scoring it reuses that attempt's wording.
+Otherwise it uses the selected mission's instruction. Copy the prompt into
+ChatGPT yourself. Paste the route into the game and press **Run & score**.
+The game accepts up to 80 letters (U, D, L, R) or STAY. It restores the
+mission, animates the route, and stops at the first collision or when you
+press **Stop**. No account, credential or remote server is needed in the game.
+
+Use **Retry same prompt** then **Send & score** to try the same instruction
+locally. Open **Robot scorecard**, select a row and check **Only this task,
+board, instruction and difficulty** to inspect comparable routes. Pasted
+plans are unverified and get the board up front. Local AI can call tools
+and adjust after every move. The two modes have different information and
+timing. Pasted attempts stay outside the verified local model comparisons.
+
+#### How scoring works
 
 The game judges the actual movement trail and board actions, not the model's
 claim. For exact instructions, extra steps or a different order fail even when
-the robot ends at the goal. The detour accepts any valid route. Adding/removing
+the robot ends at the goal. A blocked extra step also fails an exact route.
+The first mismatch is shown below the instruction. On a miss, green dashes
+show the expected path and blue shows actual movement. The detour accepts
+any valid route to the goal. Adding/removing
 obstacles, changing the target or resetting fails a mission even if reversed.
 Manual and external MCP mutations are rejected during scored attempts; reads
 remain available. Stop ends the attempt before manual changes become available.
 
 The latest verdict, reason and total elapsed seconds appear below the instruction.
-EN/JP totals include every attempt: model errors, stopped and closed runs are
+EN/JP totals in the header include all robot controllers. Model errors, stopped and closed runs are
 unsuccessful and retain their distinct status. Time includes the local model
 availability check, inference and animation. Only your typed command is sent to
 Qwen; neither the reference instruction, translation nor expected path is given to it.
@@ -124,13 +221,14 @@ failures leave the result visible and explicitly marked **history NOT saved**.
 The file remains local. Other models running on the GPU can affect timing;
 run one game at a time.
 
-These five tasks are a small instruction-following test, not a general language
-benchmark. Compare equivalent mission pairs and repeat attempts; cumulative
+These tasks measure instruction following on a small set of boards. Compare
+equivalent mission pairs and repeat attempts. Cumulative
 language totals can be misleading when the mission mix differs. Historical totals
 remain visible, while the Matched line separates exact weight hashes, quantization,
 settings, task version, board, instruction, language and difficulty. Failed/error,
 stopped and closed attempts remain counted. Legacy records without identity are
-excluded from precise comparisons and are not rewritten.
+excluded from precise comparisons and are not rewritten. The updated scoring
+rules use `robot-v2` to keep older scores separate in matched comparisons.
 
 ### Civil engineering campaign
 

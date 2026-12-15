@@ -15,17 +15,18 @@ from uuid import uuid4
 import uvicorn
 
 from civil import CIVIL_BY_ID, CIVIL_MISSIONS, CivilScene, evaluate_civil
-from campaign_ui import draw_plan, show_history
+from campaign_ui import build_test, chatgpt_dialog, draw_plan, show_history, show_robot_history
 from mcp_server import (ATTEMPT_BEARER_PREFIX, CHALLENGE_PATHS, CommandBridge,
                         create_civil_server, create_server, game_http_app)
 from local_qwen import QwenAgent, WEIGHTS
+from object_lab import ObjectLab
 from robot import RobotController, resolve
-from missions import (MISSIONS, HISTORY, evaluate, load_results, save_result, summary,
+from missions import (MISSIONS, ADVANCED, ROBOT_MISSIONS, HISTORY, evaluate, load_results, save_result, summary,
                       attempt_metadata, comparison_summary, LEGACY_HISTORY, import_legacy_history)
 from model_settings import SETTINGS, inspect_model, load_selection, save_selection
 
 MODEL_DIRECTORY = Path(__file__).resolve().parent.parent / 'models'
-CHALLENGES = [*MISSIONS, *CIVIL_MISSIONS]
+CHALLENGES = [*MISSIONS, *CIVIL_MISSIONS, *ADVANCED]
 EXTERNAL_TIMEOUT = 180
 
 BG, PANEL, GRID = "#10151f", "#192231", "#253246"
@@ -68,66 +69,112 @@ class RobotApp:
         self.attempt = None
         self.attempt_sequence = 0
         self.loaded_mission = None
+        self.challenges = CHALLENGES.copy()
+        self.robot_result = None
+        self.object_lab = None
+        self.suggested_command = None
         self.results = []
         self.history_path = HISTORY
         root.title("AI Robot Control")
-        root.geometry("1100x950")
-        root.minsize(1000, 900)
+        root.geometry(f"1120x{min(910, max(710, root.winfo_screenheight() - 90))}")
+        root.minsize(1000, 710)
         root.configure(bg=BG)
         style = ttk.Style(root)
         style.theme_use("clam")
         style.configure("TFrame", background=BG)
         style.configure("TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 10))
-        style.configure("Title.TLabel", font=("Segoe UI", 22, "bold"))
+        style.configure("Title.TLabel", font=("Segoe UI", 17, "bold"))
+        style.configure("Section.TLabel", font=("Segoe UI", 11, "bold"), foreground=BLUE)
         style.configure("Muted.TLabel", foreground=MUTED)
         style.configure("TButton", background=PANEL, foreground=TEXT, padding=(10, 5), borderwidth=0)
-        style.map("TButton", background=[("active", "#2b4058")])
+        style.map("TButton", background=[("active", "#2b4058")], foreground=[("disabled", "#8292ab")])
+        style.configure("Accent.TButton", background=GREEN, foreground=BG, font=("Segoe UI", 10, "bold"))
+        style.map("Accent.TButton", background=[("disabled", PANEL), ("active", "#99f7cb")],
+                  foreground=[("disabled", "#8292ab")])
+        style.configure("TCheckbutton", background=BG, foreground=TEXT)
+        style.map("TCheckbutton", background=[("active", PANEL)])
+        style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=25)
+        style.map("Treeview", background=[("selected", "#265673")])
+        style.configure("TCombobox", padding=3, background=GRID, arrowcolor=BLUE, bordercolor=GRID)
+        style.map("TCombobox", fieldbackground=[("readonly", PANEL), ("disabled", PANEL)],
+                  foreground=[("disabled", MUTED), ("readonly", TEXT)],
+                  selectbackground=[("readonly", PANEL)], selectforeground=[("readonly", TEXT)],
+                  background=[("active", "#30485d")])
+        style.configure("Tile.TButton", padding=(2, 5), font=("Segoe UI", 9, "bold"))
+        style.configure("Cleared.Tile.TButton", foreground=GREEN, background="#163933")
+        style.configure("Current.Tile.TButton", foreground=BG, background=BLUE)
+        style.map("Current.Tile.TButton", background=[("active", "#99dbff")])
         style.configure("TSpinbox", fieldbackground=PANEL, foreground=TEXT, arrowsize=14)
-        style.configure("TEntry", fieldbackground=PANEL, foreground=TEXT)
+        style.configure("TEntry", fieldbackground=PANEL, foreground=TEXT, insertcolor=TEXT, padding=4)
         root.columnconfigure(0, weight=1)
-        root.rowconfigure(1, weight=1)
-        header = ttk.Frame(root, padding=(22, 16))
+        root.rowconfigure(2, weight=1)
+        header = ttk.Frame(root, padding=(20, 9, 20, 5))
         header.grid(row=0, column=0, sticky="ew")
-        ttk.Label(header, text="AI Robot Control", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(header, text="AI Robot Control", style="Title.TLabel").pack(side="left")
         self.status = tk.StringVar(value="Application running  •  MCP starting")
-        ttk.Label(header, textvariable=self.status, style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
-        ttk.Label(header, text=f"{self.endpoint}   •   ChatGPT connection unverified",
-                  style="Muted.TLabel").pack(anchor="w")
+        ttk.Label(header, textvariable=self.status, style="Muted.TLabel").pack(side="left", padx=18)
+        self.history_button = ttk.Button(header, text="Robot scorecard", command=lambda: show_robot_history(root, self.results))
+        self.history_button.pack(side="right")
+        self.object_button = ttk.Button(header, text="3D Object Lab", command=self.open_object_lab,
+                                        style="Accent.TButton")
+        self.object_button.pack(side="right", padx=5)
+        self.score = tk.StringVar(value=summary([]))
+        ttk.Label(header, textvariable=self.score).pack(side="right", padx=12)
         body = ttk.Frame(root, padding=(20, 0))
-        body.grid(row=1, column=0, sticky="nsew")
+        body.grid(row=2, column=0, sticky="nsew")
         body.columnconfigure(0, weight=1)
         body.rowconfigure(0, weight=1)
         self.canvas = tk.Canvas(body, background=PANEL, highlightthickness=0, width=700, height=440)
         self.canvas.grid(row=0, column=0, sticky="nsew", padx=(0, 20))
         controls = self.robot_controls = ttk.Frame(body, width=240)
         controls.grid(row=0, column=1, sticky="ns")
-        ttk.Label(controls, text="MISSION CONTROL", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(controls, text="Difficulty").pack(anchor="w", pady=(4, 0))
+        self.progress = tk.StringVar()
+        ttk.Label(controls, textvariable=self.progress, style="Section.TLabel").pack(anchor="w")
+        track = ttk.Frame(controls)
+        track.pack(fill="x", pady=(3, 6))
+        self.tiles = []
+        for i, mission in enumerate(ROBOT_MISSIONS):
+            tile = ttk.Button(track, text=mission["title"].split(".")[0], width=2,
+                              command=lambda m=mission: self.choose_robot(m))
+            track.columnconfigure(i, weight=1)
+            tile.grid(row=0, column=i, sticky="ew", padx=1)
+            self.tiles.append(tile)
+        settings = ttk.Frame(controls)
+        settings.pack(fill="x")
+        ttk.Label(settings, text="Difficulty").pack(side="left")
         self.difficulty = tk.StringVar(value="Normal")
-        self.difficulty_selector = ttk.Combobox(controls, textvariable=self.difficulty,
+        self.difficulty_selector = ttk.Combobox(settings, textvariable=self.difficulty,
             values=("Normal", "Hard"), state="readonly", width=12)
-        self.difficulty_selector.pack(anchor="w")
+        self.difficulty_selector.pack(side="right")
         self.difficulty_selector.bind("<<ComboboxSelected>>", self.change_difficulty)
         self.position_label = tk.StringVar()
-        ttk.Label(controls, textvariable=self.position_label, font=("Segoe UI", 12)).pack(anchor="w", pady=4)
+        ttk.Label(controls, textvariable=self.position_label, font=("Segoe UI", 10)).pack(anchor="w", pady=4)
         arrows = ttk.Frame(controls)
         arrows.pack(pady=2)
         for label, direction, row, col in (("↑", "up", 0, 1), ("←", "left", 1, 0),
                                            ("↓", "down", 1, 1), ("→", "right", 1, 2)):
             ttk.Button(arrows, text=label, width=3,
                        command=lambda d=direction: self.manual("move", direction=d)).grid(row=row, column=col, padx=3, pady=1)
-        ttk.Label(controls, text="Target coordinates", style="Muted.TLabel").pack(anchor="w", pady=(4, 2))
         target_fields = ttk.Frame(controls)
-        target_fields.pack(anchor="w")
+        target_fields.pack(anchor="w", pady=4)
         self.target_x, self.target_y = tk.StringVar(value="8"), tk.StringVar(value="1")
         for label, value, maximum in (("X", self.target_x, 9), ("Y", self.target_y, 7)):
             ttk.Label(target_fields, text=label).pack(side="left", padx=(0, 5))
             ttk.Spinbox(target_fields, from_=0, to=maximum, textvariable=value, width=4).pack(side="left", padx=(0, 10))
-        ttk.Button(controls, text="Set target", padding=(8, 2), command=self.set_target).pack(fill="x", pady=(4, 6))
-        for label, name in (("Reset simulation", "reset"), ("Clear trail", "clear_trail"),
-                            ("Randomize obstacles", "randomize_obstacles"), ("Clear obstacles", "clear_obstacles")):
-            ttk.Button(controls, text=label, padding=(8, 2), command=lambda n=name: self.manual(n)).pack(fill="x", pady=1)
-        ttk.Label(controls, text="Click cell: toggle obstacle\nShift + click: set target\nOrigin (0,0): top-left", style="Muted.TLabel").pack(anchor="w", pady=2)
+        ttk.Button(target_fields, text="Set target", padding=(8, 2), command=self.set_target).pack(side="left")
+        tools = ttk.Frame(controls)
+        tools.pack(fill="x")
+        tools.columnconfigure((0, 1), weight=1)
+        for i, (label, name) in enumerate((("Reset simulation", "reset"), ("Clear trail", "clear_trail"),
+                                           ("Random obstacles", "randomize_obstacles"), ("Clear obstacles", "clear_obstacles"))):
+            ttk.Button(tools, text=label, padding=(6, 3), command=lambda n=name: self.manual(n)).grid(
+                row=i // 2, column=i % 2, sticky="ew", padx=1, pady=1)
+        ttk.Label(controls, text="Click: obstacle    Shift + click: target",
+                  style="Muted.TLabel").pack(anchor="w", pady=4)
+        self.build_button = ttk.Button(controls, text="Create my own test…", command=self.open_builder)
+        self.build_button.pack(fill="x", pady=2)
+        self.next_robot_button = ttk.Button(controls, text="Next robot mission  →", command=self.next_robot_mission)
+        self.next_robot_button.pack(fill="x", pady=2)
         self.civil_controls = ttk.Frame(body)
         ttk.Label(self.civil_controls, text="CIVIL ENGINEERING").pack(anchor="w")
         self.civil_plan_label = tk.StringVar()
@@ -142,14 +189,14 @@ class RobotApp:
             button.pack(fill="x", pady=2)
         ttk.Button(self.civil_controls, text="History, replay & review", command=self.open_civil_history).pack(fill="x", pady=2)
         ttk.Label(self.civil_controls, text="Run uses the mission prompt.\nSend tests your own command.", style="Muted.TLabel").pack(anchor="w", pady=(6, 0))
-        missions = ttk.Frame(root, padding=(20, 10, 20, 0))
-        missions.grid(row=2, column=0, sticky="ew")
+        missions = ttk.Frame(root, padding=(20, 3, 20, 8))
+        missions.grid(row=1, column=0, sticky="ew")
         selection = ttk.Frame(missions)
         selection.pack(fill="x")
-        ttk.Label(selection, text="CHALLENGE").pack(side="left", padx=(0, 10))
+        ttk.Label(selection, text="Mission", style="Section.TLabel").pack(side="left", padx=(0, 10))
         self.mission_choice = tk.StringVar(value=MISSIONS[0]["title"])
         self.mission_selector = ttk.Combobox(selection, textvariable=self.mission_choice,
-            values=[m["title"] for m in CHALLENGES], state="readonly", width=31)
+            values=[m["title"] for m in self.challenges], state="readonly", width=29, height=18)
         self.mission_selector.pack(side="left")
         self.language = tk.StringVar(value="EN")
         self.language_selector = ttk.Combobox(selection, textvariable=self.language,
@@ -160,18 +207,24 @@ class RobotApp:
         self.run_mission_button = ttk.Button(selection, text="Load mission",
                                              command=self.run_mission, state="disabled")
         self.run_mission_button.pack(side="left")
+        self.use_button = ttk.Button(selection, text="Use prompt", command=self.use_prompt)
+        self.use_button.pack(side="left", padx=6)
+        self.chat_button = ttk.Button(selection, text="Play via ChatGPT…", command=self.open_chatgpt)
+        self.chat_button.pack(side="left")
         self.external_button = ttk.Button(selection, text="External MCP…", command=self.open_external_panel,
                                           state="disabled")
         self.external_button.pack(side="left", padx=8)
-        self.score = tk.StringVar(value=summary([]))
-        ttk.Label(selection, textvariable=self.score).pack(side="right")
+        self.repeat_button = ttk.Button(selection, text="Retry same prompt", state="disabled",
+                                        command=self.retry_robot)
+        self.repeat_button.pack(side="right")
         self.mission_prompt = tk.StringVar(value=MISSIONS[0]["prompts"]["EN"])
-        ttk.Label(missions, textvariable=self.mission_prompt, wraplength=1000).pack(anchor="w", pady=(5, 0))
-        self.mission_result = tk.StringVar(value="Select a challenge and language, then Load mission. Type your command and press Send.")
-        ttk.Label(missions, textvariable=self.mission_result, style="Muted.TLabel", wraplength=940).pack(anchor="w")
-        self.comparison = tk.StringVar(value='Comparison: complete a scored attempt with a loaded model.')
+        prompt_label = ttk.Label(missions, textvariable=self.mission_prompt, wraplength=940, font=("Segoe UI", 11))
+        prompt_label.pack(anchor="w", pady=(5, 0))
+        self.mission_result = tk.StringVar(value="Free play   •   Choose Use prompt to prepare a scored round, or play via ChatGPT.")
+        ttk.Label(missions, textvariable=self.mission_result, foreground=BLUE, wraplength=940).pack(anchor="w")
+        self.comparison = tk.StringVar()
         ttk.Label(missions, textvariable=self.comparison, style='Muted.TLabel').pack(anchor='w')
-        command_frame = ttk.Frame(root, padding=(20, 12, 20, 0))
+        command_frame = ttk.Frame(root, padding=(20, 8, 20, 0))
         command_frame.grid(row=3, column=0, sticky="ew")
         model_row = ttk.Frame(command_frame)
         model_row.pack(fill="x", pady=(0, 6))
@@ -194,21 +247,20 @@ class RobotApp:
         ttk.Label(command_frame, textvariable=self.qwen_status, style="Muted.TLabel").pack(anchor="w", pady=(0, 5))
         command_row = ttk.Frame(command_frame)
         command_row.pack(fill="x")
-        ttk.Label(command_row, text="Your command").pack(side="left", padx=(0, 10))
+        ttk.Label(command_row, text="Local AI command").pack(side="left", padx=(0, 10))
         self.command = tk.StringVar()
         self.command_entry = ttk.Entry(command_row, textvariable=self.command, font=("Segoe UI", 11))
         self.command_entry.pack(side="left", fill="x", expand=True)
         self.command_entry.bind("<Return>", lambda event: self.send_qwen())
-        self.send_button = ttk.Button(command_row, text="Send", command=self.send_qwen, state="disabled")
+        self.send_button = ttk.Button(command_row, text="Send to local AI", style="Accent.TButton", command=self.send_qwen, state="disabled")
         self.send_button.pack(side="left", padx=(10, 5))
         self.stop_button = ttk.Button(command_row, text="Stop", command=self.stop_qwen, state="disabled")
         self.stop_button.pack(side="left")
-        log_frame = ttk.Frame(root, padding=(20, 12, 20, 16))
+        log_frame = ttk.Frame(root, padding=(20, 6, 20, 10))
         log_frame.grid(row=4, column=0, sticky="ew")
-        ttk.Label(log_frame, text="EXECUTION LOG", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 6))
         log_body = ttk.Frame(log_frame)
         log_body.pack(fill="x")
-        self.log_widget = tk.Text(log_body, height=7, bg=PANEL, fg=TEXT, font=("Consolas", 10),
+        self.log_widget = tk.Text(log_body, height=4, bg=PANEL, fg=TEXT, font=("Consolas", 10),
                                   relief="flat", state="disabled", wrap="word")
         scrollbar = ttk.Scrollbar(log_body, command=self.log_widget.yview)
         self.log_widget.configure(yscrollcommand=scrollbar.set)
@@ -216,7 +268,8 @@ class RobotApp:
         scrollbar.pack(side="right", fill="y")
         for tag, color in (("MCP", BLUE), ("QWEN", GREEN), ("USER", BLUE), ("MANUAL", "#d6b5ff"), ("ERROR", ORANGE), ("SUCCESS", GREEN)):
             self.log_widget.tag_configure(tag, foreground=color)
-        self.controller = RobotController(root.after, self.render, self.log, before_move_step=self.expire_external)
+        self.controller = RobotController(root.after, self.render, self.log, before_move_step=self.expire_external,
+                                          on_blocked=self.record_block)
         self.controller.command_guard = self.guard_mission
         try:
             self.results, skipped = load_results(self.history_path)
@@ -225,11 +278,12 @@ class RobotApp:
                 self.log("ERROR", f"Skipped {skipped} invalid history rows; file retained.")
         except (OSError, UnicodeError) as error:
             self.log("ERROR", f"Could not read mission history: {error}")
+        self.update_progress()
         self.canvas.bind("<Configure>", lambda event: self.render(self.visual_position))
         self.canvas.bind("<Button-1>", self.click_cell)
         self.canvas.bind("<Shift-Button-1>", lambda event: self.click_cell(event, target=True))
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.log("SYSTEM", "Application initialized. ChatGPT integration has not been verified.")
+        self.log("SYSTEM", "Numbered tiles prepare robot missions. Press Send to start the local AI.")
         self.mcp = create_server(self.bridge)
         self.qwen = QwenAgent(self.mcp, lambda kind, text, events=self.qwen_events: events.put((kind, text)))
         self.server = GameHTTPServer(uvicorn.Config(
@@ -255,6 +309,8 @@ class RobotApp:
         self.expire_external()
         self.bridge.drain(self.controller)
         self.external_bridge.drain(self)
+        if self.attempt and "directions" in self.attempt:
+            self.advance_route()
         if self.civil_scene is not None and self.qwen_busy and not self.qwen.cancelled.is_set():
             self.civil_bridge.drain(self.civil_scene)
         while not self.server_events.empty():
@@ -264,6 +320,10 @@ class RobotApp:
             if not self.accept_model_event(event):
                 continue
             kind, text = event[:2]
+            if self.object_lab and self.object_lab.running:
+                self.object_lab.event(kind, text)
+                if kind == "answer":
+                    continue
             if kind == 'prepared':
                 attempt_id, provenance, accepted = text
                 active = self.attempt is not None and self.attempt.get('id') == attempt_id
@@ -340,23 +400,37 @@ class RobotApp:
         if running and not self.server_reported:
             self.log("SYSTEM", f"MCP server listening at {self.endpoint} (loopback only).")
             self.server_reported = True
-        state = "GAME OVER" if self.controller.game_over else "moving" if self.controller.busy else "ready"
+        state = "GAME OVER" if self.controller.game_over else "Moving" if self.controller.busy else "Ready"
+        if self.qwen_busy and self.attempt:
+            elapsed = int(time.monotonic() - self.attempt["started"])
+            state = f"Local AI · {elapsed}s"
         selection_busy = self.model_loading or self.qwen_busy or self.controller.busy or bool(self.attempt)
         self.external_button.configure(state="normal" if running and not selection_busy else "disabled")
         for selector in (self.model_selector, self.bit_selector):
             selector.configure(state='disabled' if selection_busy else 'readonly')
         self.browse_button.configure(state='disabled' if selection_busy else 'normal')
         self.load_model_button.configure(state='disabled' if selection_busy or not self.variant_files else 'normal')
-        if self.selected_mission()["id"] in CIVIL_BY_ID:
-            self.run_mission_button.configure(state="disabled" if selection_busy else "normal")
+        robot = self.selected_mission()["id"] not in CIVIL_BY_ID
+        self.history_button.configure(state="disabled" if self.attempt else "normal")
+        self.object_button.configure(state="disabled" if selection_busy or self.external_window else "normal")
+        self.repeat_button.configure(state="normal" if self.robot_result and not selection_busy
+                                      and not self.external_window else "disabled")
+        for button in (*self.tiles, self.chat_button, self.build_button, self.use_button, self.next_robot_button):
+            button.configure(state="normal" if robot and not selection_busy and not self.external_window else "disabled")
+        if not self.qwen_busy:
+            self.send_button.configure(text="Send & score" if self.loaded_mission else "Send · free play")
+        board_busy = self.qwen_busy or self.controller.busy or self.attempt or (not robot and self.model_loading)
+        self.run_mission_button.configure(state="disabled" if board_busy else "normal")
+        if not self.attempt and not self.qwen_busy:
+            self.language_selector.configure(state="disabled" if self.selected_mission()["id"] == "custom" else "readonly")
         if self.civil_scene is not None:
             runnable = self.qwen_ready and not selection_busy
             for button in (self.series_button, self.retry_button):
                 button.configure(state="normal" if runnable else "disabled")
             self.next_button.configure(state="normal" if not selection_busy and
                                        self.civil_mission is not CIVIL_MISSIONS[-1] else "disabled")
-        self.status.set(f"Application {state}  •  MCP {'running' if running else 'offline'}  •  "
-                        f"Successful commands: {self.controller.successful_commands}")
+        self.status.set(f"{state}   •   MCP {self.port if running else 'offline'}   •   "
+                        f"{self.controller.successful_commands} commands")
         self.poll_id = self.root.after(25, self.poll)
 
     def start_qwen(self):
@@ -459,12 +533,12 @@ class RobotApp:
 
     def selection_changed(self, event=None):
         self.qwen_ready = False
-        self.comparison.set('Comparison: load the selected model and complete a scored attempt.')
+        self.comparison.set("Numbered tiles load robot missions. Green marks local AI clears in this language.")
         if not self.model_loading:
             self.qwen_status.set('Selection changed. Click Load to use this model and bit setting.')
-        if self.loaded_mission:
+        if self.loaded_mission and not self.model_loading:
             self.mission_result.set('Model selection changed. Load the model, then load the mission again.')
-        self.loaded_mission = None
+            self.loaded_mission = None
         self.send_button.configure(state='disabled')
         self.run_mission_button.configure(state='disabled')
 
@@ -487,10 +561,126 @@ class RobotApp:
             self.refresh_models(extra=selected, start=True)
 
     def selected_mission(self):
-        return next(m for m in CHALLENGES if m["title"] == self.mission_choice.get())
+        return next(m for m in self.challenges if m["title"] == self.mission_choice.get())
+
+    def retry_robot(self):
+        if self.robot_result:
+            self.use_prompt(self.robot_result["instruction"])
+
+    def use_prompt(self, instruction=None):
+        mission = self.selected_mission()
+        if self.model_selection_busy() or mission["id"] in CIVIL_BY_ID:
+            return
+        self.run_mission()
+        self.suggested_command = instruction or mission["prompts"][self.language.get()]
+        self.command.set(self.suggested_command)
+        self.command_entry.icursor("end")
+        self.command_entry.selection_range(0, "end")
+
+    def next_robot_mission(self):
+        if self.model_selection_busy():
+            return
+        current = self.selected_mission()
+        index = ROBOT_MISSIONS.index(current) + 1 if current in ROBOT_MISSIONS else 0
+        self.choose_robot(ROBOT_MISSIONS[index % len(ROBOT_MISSIONS)])
+
+    def choose_robot(self, mission):
+        if self.model_selection_busy():
+            return
+        self.mission_choice.set(mission["title"])
+        self.update_mission_prompt()
+        self.use_prompt()
+
+    def update_progress(self):
+        language = self.language.get()
+        cleared = {r["mission"] for r in self.results if r["language"] == language and r["passed"]
+                   and r.get("controller") == "local-model" and r["mission"] != "custom" and r["mission"] not in CIVIL_BY_ID}
+        self.progress.set(f"Local AI   /   {language}   •   {len(cleared)} of {len(self.tiles)} cleared")
+        for tile, mission in zip(self.tiles, ROBOT_MISSIONS):
+            style = "Current." if mission is self.selected_mission() else "Cleared." if mission["id"] in cleared else ""
+            tile.configure(style=style + "Tile.TButton")
+
+    def open_object_lab(self):
+        if self.model_selection_busy() or self.external_window:
+            return
+        if self.object_lab is None:
+            self.object_lab = ObjectLab(self)
+        return self.object_lab
+
+    def open_builder(self):
+        if self.model_selection_busy() or self.selected_mission()["id"] in CIVIL_BY_ID:
+            return
+        return build_test(self.root, self.selected_mission(), self.language.get(), self.install_test)
+
+    def install_test(self, mission):
+        if self.model_selection_busy():
+            return False
+        self.challenges = [*CHALLENGES, mission]
+        self.mission_selector.configure(values=[m["title"] for m in self.challenges])
+        self.mission_choice.set(mission["title"])
+        self.update_mission_prompt()
+        self.use_prompt()
+        return True
+
+    def open_chatgpt(self):
+        if self.model_selection_busy() or self.selected_mission()["id"] in CIVIL_BY_ID:
+            return
+        mission, language = self.selected_mission(), self.language.get()
+        instruction = mission["prompts"][language]
+        if self.loaded_mission and self.command.get().strip():
+            instruction = self.command.get().strip()
+        elif self.robot_result:
+            instruction = self.robot_result["instruction"]
+        if len(instruction) > 2000:
+            self.mission_result.set("Keep commands within 2,000 characters.")
+            return
+        return chatgpt_dialog(self.root, mission, language, self.difficulty.get(), instruction, self.start_route)
+
+    def start_route(self, mission, language, difficulty, instruction, directions):
+        if (self.model_selection_busy() or self.external_window or mission is not self.selected_mission()
+                or language != self.language.get() or difficulty != self.difficulty.get()):
+            return False
+        self.load_challenge(mission, language)
+        self.loaded_mission = None
+        initial = self.controller.state()
+        metadata = attempt_metadata(mission, language, instruction, initial, None, difficulty)
+        metadata.update(controller="pasted-route", access_profile="route-text-v1",
+                        provenance={"name": "ChatGPT", "identity": "user-declared"})
+        self.attempt = {"mission": mission, "language": language, "initial": initial, "metadata": metadata,
+                        "started": time.monotonic(), "instruction": instruction, "actions": [],
+                        "directions": iter(directions), "answer": "".join(d[0].upper() for d in directions) or "STAY"}
+        self.log("USER", f"ChatGPT (pasted) · {instruction} → {self.attempt['answer']}")
+        self.mission_result.set("Playing the pasted route… Use Stop to cancel.")
+        for widget in (self.mission_selector, self.language_selector, self.run_mission_button, self.send_button):
+            widget.configure(state="disabled")
+        self.stop_button.configure(state="normal")
+        return True
+
+    def advance_route(self):
+        previous = self.attempt.get("movement")
+        if previous and not previous.done():
+            return
+        direction = next(self.attempt["directions"], None)
+        if not direction or (previous and not previous.result()["success"]):
+            self.end_route("completed")
+            return
+        move = self.attempt["movement"] = Future()
+        self.controller.execute("move", {"direction": direction}, move, "PASTED")
+
+    def end_route(self, status):
+        if not self.attempt or "directions" not in self.attempt:
+            return False
+        if self.controller.busy:
+            self.controller.cancel_movement("SESSION_ENDED", "Pasted route canceled.")
+        self.finish_mission(status)
+        self.stop_button.configure(state="disabled")
+        self.mission_selector.configure(state="readonly")
+        self.language_selector.configure(state="disabled" if self.selected_mission()["id"] == "custom" else "readonly")
+        self.send_button.configure(state="normal" if self.qwen_ready else "disabled")
+        return True
 
     def change_difficulty(self, event=None):
-        if self.qwen_busy or self.controller.busy or self.external_active():
+        if self.qwen_busy or self.controller.busy or self.attempt:
             self.difficulty.set("Hard" if self.controller.hard_mode else "Normal")
             self.log("ERROR", "Wait for the current command to finish before changing difficulty.")
             return
@@ -501,47 +691,60 @@ class RobotApp:
                   "Blocked movement stops without ending the game."))
 
     def update_mission_prompt(self, event=None):
-        if self.qwen_busy or self.external_active():
+        if self.qwen_busy or self.attempt:
             return
         mission = self.selected_mission()
         civil = mission["id"] in CIVIL_BY_ID
-        self.mission_prompt.set(mission["prompts"][self.language.get()])
+        if self.command.get() == self.suggested_command:
+            self.command.set("")
+        self.suggested_command = None
+        if mission["id"] == "custom":
+            self.language.set(next(iter(mission["prompts"])))
+        self.language_selector.configure(state="disabled" if mission["id"] == "custom" else "readonly")
+        self.update_progress()
+        prompt = mission["prompts"][self.language.get()]
+        self.mission_prompt.set(prompt if mission["id"] != "custom" or len(prompt) <= 150 else prompt[:147] + "…")
         self.comparison.set('Comparison: challenge/language changed; complete a scored attempt.')
         self.loaded_mission = None
+        self.robot_result = None
         if self.civil_scene is not None:
             self.civil_scene = self.civil_mission = None
             self.civil_controls.grid_remove()
             self.robot_controls.grid()
-            self.render()
+        self.render()
         self.run_mission_button.configure(text="Load plan" if civil else "Load mission",
-                                          state="normal" if civil or self.qwen_ready else "disabled")
+                                          state="normal")
         self.mission_result.set("Load plan to inspect this challenge." if civil else
                                 "Selection changed. Load mission to prepare this challenge; movement waits for Send.")
 
+    def record_block(self, point):
+        if self.attempt and self.attempt["actions"]:
+            self.attempt["actions"][-1]["blocked_at"] = point
+
     def guard_mission(self, name, args, source):
         if self.attempt:
-            owner = "EXTERNAL" if self.external_active() else "QWEN"
+            owner = "EXTERNAL" if self.external_active() else "PASTED" if "directions" in self.attempt else "QWEN"
             if source != owner and name not in self.controller.read_only:
                 self.log("ERROR", "A scored mission is running; use Stop first.")
                 return "A scored mission is running; use Stop first."
             if source == owner:
                 self.attempt["actions"].append({"name": name, "arguments": dict(args)})
-        elif self.loaded_mission and name not in self.controller.read_only:
+        elif (self.loaded_mission or self.robot_result) and name not in self.controller.read_only:
             self.loaded_mission = None
+            self.robot_result = None
             self.mission_result.set("Board changed: free play. Load mission again for a scored attempt.")
         return None
 
     def run_mission(self):
-        if self.closing or self.qwen_busy or self.controller.busy or self.external_active():
+        if self.closing or self.qwen_busy or self.controller.busy or self.attempt:
             return
-        mission = self.selected_mission()
-        civil = mission["id"] in CIVIL_BY_ID
-        if (civil and self.model_loading) or (not civil and not self.qwen_ready):
+        if self.selected_mission()["id"] in CIVIL_BY_ID and self.model_loading:
             return
-        self.load_challenge(mission, self.language.get())
+        self.load_challenge(self.selected_mission(), self.language.get())
         self.command_entry.focus_set()
 
     def load_challenge(self, mission, language):
+        self.robot_result = None
         if mission["id"] in CIVIL_BY_ID:
             self.civil_mission = mission
             self.civil_scene = CivilScene(mission, self.render, self.log)
@@ -565,8 +768,8 @@ class RobotApp:
         self.target_x.set(str(mission["target"][0]))
         self.target_y.set(str(mission["target"][1]))
         self.loaded_mission = (mission, language)
-        self.comparison.set('Comparison: complete this prepared challenge to compare matching attempts.')
-        self.mission_result.set(f"Loaded {mission['title']} / {language}. Type your command, then press Send.")
+        self.comparison.set("Scoring uses this mission’s rules. Create your own test for a different route.")
+        self.mission_result.set(f"Ready to score   •   {mission['title']} / {language}   •   Enter your command or use the prompt, then Send.")
         self.render()
 
     def external_active(self):
@@ -743,23 +946,33 @@ class RobotApp:
         seconds = round(time.monotonic() - attempt["started"], 3)
         result = {"timestamp": datetime.now().astimezone().isoformat(),
                   "mission": mission["id"], "language": attempt["language"],
-                  "model": (attempt["metadata"]["provenance"]["name"] if "credential" in attempt
+                  "model": (attempt["metadata"]["provenance"]["name"] if "credential" in attempt or "directions" in attempt
                             else self.qwen.model), "instruction": attempt["instruction"],
                   "difficulty": "Hard" if self.controller.hard_mode else "Normal",
                   "status": status, "passed": passed, "reason": reason, "seconds": seconds,
                   "actions": attempt["actions"], "trail": list(self.controller.trail),
                   "final": self.controller.state(), "answer": attempt.get("answer", ""),
                   "error": attempt.get("error", ""), **attempt.get('metadata', {})}
-        if "credential" in attempt:
+        result["expected_path"] = mission.get("path")
+        if "initial" in attempt:
             result["initial"] = attempt["initial"]
         self.results.append(result)
         verdict = "PASS" if passed else "FAIL" if status == "completed" else status.upper()
-        controller = "External MCP / " if "credential" in attempt else ""
-        label = f"{controller}{verdict} / {attempt['language']} / {seconds:.1f}s - {reason}"
+        controller = "External MCP" if "credential" in attempt else "ChatGPT (pasted)" if "directions" in attempt else "Local AI"
+        timing = "" if "directions" in attempt else f"  •  {seconds:.1f}s"
+        label = f"{verdict}  •  {controller} / {attempt['language']}{timing}  •  {reason}"
         self.mission_result.set(label)
         self.score.set(summary(self.results))
         if hasattr(self, 'comparison'):
-            self.comparison.set(comparison_summary(self.results, result))
+            self.robot_result = result
+            self.update_progress()
+            if result["error"]:
+                self.comparison.set(str(result["error"])[:125])
+            elif controller == "Local AI":
+                self.comparison.set(comparison_summary(self.results, result))
+            else:
+                self.comparison.set("Unverified model. Open Robot scorecard to compare routes for this instruction.")
+            self.render()
         self.log("SUCCESS" if passed else "ERROR", label)
         try:
             save_result(self.history_path, result)
@@ -768,7 +981,7 @@ class RobotApp:
             self.log("ERROR", f"Could not save mission result: {error}")
 
     def send_qwen(self):
-        if self.closing or self.model_loading or not self.qwen_ready or self.qwen_busy or self.external_active():
+        if self.model_selection_busy() or not self.qwen_ready:
             return "break"
         if self.controller.game_over and self.civil_scene is None:
             self.log("ERROR", "Game over. Reset or load a mission before sending another command.")
@@ -786,11 +999,11 @@ class RobotApp:
             mission, language = self.loaded_mission
             self.loaded_mission = None
             self.attempt_sequence += 1
+            initial = self.controller.state()
             self.attempt = {"id": self.attempt_sequence, "mission": mission, "language": language, "actions": [],
                             "status": "completed", "started": time.monotonic(),
-                            "instruction": prompt,
-                            "metadata": attempt_metadata(mission, language, prompt, self.controller.state(),
-                                None, 'Hard' if self.controller.hard_mode else 'Normal')}
+                            "instruction": prompt, "initial": initial,
+                            "metadata": attempt_metadata(mission, language, prompt, initial, None, initial["difficulty"])}
             self.mission_result.set(f"Running {mission['title']} / {language}...")
         self.begin_qwen(prompt)
         return "break"
@@ -887,7 +1100,7 @@ class RobotApp:
         self.qwen.execute(prompt, self.attempt['id'] if self.attempt else None)
 
     def stop_qwen(self):
-        if self.end_external("stopped"):
+        if self.end_route("stopped") or self.end_external("stopped"):
             return
         self.qwen.cancelled.set()
         self.qwen_status.set("Stopping Qwen - waiting for any current response...")
@@ -914,8 +1127,9 @@ class RobotApp:
 
     def geometry(self):
         w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
-        cell = min((max(w, 200) - 54) / 10, (max(h, 180) - 42) / 8)
-        return (w - 10 * cell) / 2 + 10, (h - 8 * cell) / 2 + 8, cell
+        margin = 0 if self.civil_scene is not None else 104
+        cell = min((max(w, 200) - 54 - margin) / 10, (max(h, 180) - 42) / 8)
+        return max(margin + 20, (w - 10 * cell) / 2 + 10), (h - 8 * cell) / 2 + 8, cell
 
     def click_cell(self, event, target=False):
         if self.civil_scene is not None:
@@ -951,9 +1165,17 @@ class RobotApp:
                 px, py = left + x * cell, top + y * cell
                 c.create_rectangle(px + 1, py + 1, px + cell - 1, py + cell - 1,
                                    fill="#1d293b" if (x + y) % 2 else "#202e41", outline=GRID)
+        if self.robot_result and self.robot_result.get("expected_path") and not self.robot_result["passed"]:
+            expected = self.robot_result["expected_path"]
+            if len(expected) > 1:
+                c.create_line(*(v for p in expected for v in center(p)), fill=GREEN,
+                              width=6, dash=(5, 5), tags="expected")
         if len(r.trail) > 1:
             coords = [v for point in r.trail for v in center(point)]
-            c.create_line(*coords, fill="#397c9b", width=3)
+            c.create_line(*coords, fill=BLUE, width=3)
+            for point in r.trail[1:-1]:
+                x, y = center(point)
+                c.create_oval(x-3, y-3, x+3, y+3, fill=BLUE, outline="")
         sx, sy = center((2, 5))
         c.create_oval(sx - cell * .32, sy - cell * .32, sx + cell * .32, sy + cell * .32,
                       outline=MUTED, dash=(3, 3))
@@ -982,9 +1204,20 @@ class RobotApp:
         for offset in (-10, 10):
             c.create_rectangle(rx + (offset - 4) * unit, ry + 11 * unit,
                                rx + (offset + 4) * unit, ry + 16 * unit, fill=MUTED, outline="")
-        goal = "\nTARGET REACHED" if r.position == r.target else ""
-        self.position_label.set(f"Robot   {r.position}\nTarget  {r.target}{goal}")
-        if r.game_over or (r.position == r.target and not r.busy):
+        self.position_label.set(f"Robot {r.position}    Target {r.target}")
+        if self.robot_result:
+            result = self.robot_result
+            verdict = ("PASS" if result["passed"] else "FAIL") if result["status"] == "completed" else result["status"].upper()
+            color = GREEN if result["passed"] else ORANGE
+            c.create_text(14, 12, anchor="nw", text=verdict, fill=color,
+                          font=("Segoe UI", 14, "bold"), tags="verdict")
+            steps = len(r.trail) - 1
+            c.create_text(14, 42, anchor="nw", text=f"{steps} step" if steps == 1 else f"{steps} steps",
+                          fill=TEXT, font=("Segoe UI", 10))
+            if c.find_withtag("expected"):
+                c.create_text(14, 68, anchor="nw", text="– – Expected", fill=GREEN)
+                c.create_text(14, 88, anchor="nw", text="━━ Actual", fill=BLUE)
+        if r.game_over or (r.position == r.target and not r.busy and not self.attempt and not self.robot_result):
             cx, cy = left + 5 * cell, top + 4 * cell
             color = ORANGE if r.game_over else GREEN
             c.create_rectangle(cx - 2.8 * cell, cy - .85 * cell,
@@ -1002,7 +1235,7 @@ class RobotApp:
         self.qwen.cancelled.set()
         if self.poll_id is not None:
             self.root.after_cancel(self.poll_id)
-        if self.attempt and not self.end_external("closed"):
+        if self.attempt and not self.end_route("closed") and not self.end_external("closed"):
             self.finish_mission("closed")
         self.controller.close()
         self.bridge.close()

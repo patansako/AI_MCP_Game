@@ -20,9 +20,10 @@ class RobotController:
     no_args = read_only | {"reset", "clear_trail", "clear_obstacles", "randomize_obstacles"}
     coordinate_tools = {"move_to", "set_target", "add_obstacle", "remove_obstacle"}
 
-    def __init__(self, schedule, render, log, *, before_move_step=None):
+    def __init__(self, schedule, render, log, *, before_move_step=None, on_blocked=None):
         self.schedule, self.render, self.log = schedule, render, log
         self.before_move_step = before_move_step
+        self.on_blocked = on_blocked
         self.position = (2, 5)
         self.target = (8, 1)
         self.obstacles = set()
@@ -174,6 +175,8 @@ class RobotController:
         error = "OUT_OF_BOUNDS" if not self.inside(end) else "OBSTACLE_BLOCKED" if end in self.obstacles else None
         if error:
             self.busy, self.active = False, None
+            if self.on_blocked is not None:
+                self.on_blocked(end)
             if self.hard_mode:
                 self.game_over = True
                 self.failure_reason = f"Hit {'wall' if error == 'OUT_OF_BOUNDS' else 'obstacle'} at {end}."

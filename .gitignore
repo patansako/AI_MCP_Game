@@ -19,6 +19,9 @@
 
 # Personal scores, test outputs and local implementation notes
 *.jsonl
+selection.json
+*.dxf
+*.obj
 /qwen_test/*.json
 /qwen_test/*.png
 /AI_Robot_Control/docs/superpowers/

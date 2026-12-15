@@ -14,6 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 APP = Path(__file__).resolve().parent
 APP_FILES = ("app.py", "campaign_ui.py", "civil.py", "local_qwen.py",
+             "object_lab.py", "object_mesh.py", "object_view.py", "objects3d.py",
              "mcp_server.py", "missions.py", "model_settings.py", "robot.py")
 PACKAGES = set("""
     annotated-types anyio attrs cffi click colorama cryptography h11 httpcore2 httpx2 idna
