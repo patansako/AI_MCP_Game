@@ -1,6 +1,6 @@
 """Compact, non-executable part lists for the 3D object challenges. Units are mm."""
 
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 import json
 import re
 
@@ -35,6 +35,46 @@ def object_prompt(instruction):
     if not 1 <= len(instruction.strip()) <= 500:
         raise ValueError("Use an instruction of 1 to 500 characters.")
     return FORMAT + instruction.strip()
+
+
+def edit_prompt(instruction, parts, previous):
+    rows = {i: astuple(p) for i, p in enumerate(parts, 1)}
+    current = json.dumps(rows, separators=(",", ":"))
+    if len(current) > 3200:
+        raise ValueError("Too much geometry for a follow-up. Start a smaller object.")
+    return ("Edit the current object. Return ONLY a JSON object containing changes. "
+            'Format: {"replace":{"1":row},"add":[row],"remove":[2]}. '
+            "Omit unused keys. Use the existing part numbers. Keep unchanged parts by omitting them. "
+            "Each row is [name,shape,x,y,z,width,depth,height] in mm. X right, Y back, Z bottom. "
+            "Shapes: " + ", ".join(SHAPES) + ". Use short English part names. "
+            "Fit new parts to existing surfaces. No markdown.\n"
+            f"Previous request (already applied): {previous[:240]}\nCurrent parts: {current}\n"
+            f"Edit: {instruction.strip()}")
+
+
+def apply_edit(answer, parts):
+    if not isinstance(answer, str) or len(answer) > 16000:
+        raise ValueError("Expected a short JSON edit.")
+    try:
+        change = json.loads(answer.strip().removeprefix("```json").removesuffix("```"))
+    except (ValueError, RecursionError) as error:
+        raise ValueError("Expected a JSON edit. See Reply.") from error
+    if not isinstance(change, dict) or change.keys() - {"replace", "add", "remove"}:
+        raise ValueError("Use only replace, add or remove for edits.")
+    replace, add, remove = (change.get(k, default) for k, default in
+                            (("replace", {}), ("add", []), ("remove", [])))
+    if not isinstance(replace, dict) or not isinstance(add, list) or not isinstance(remove, list):
+        raise ValueError("Expected a replacement map and lists for add and remove.")
+    rows = {str(i): astuple(p) for i, p in enumerate(parts, 1)}
+    if (not (replace or add or remove) or replace.keys() - rows.keys() or
+            any(type(i) is not int or str(i) not in rows or str(i) in replace for i in remove)):
+        raise ValueError("Specify a change using the current part numbers.")
+    rows.update(replace)
+    try:
+        edited = json.dumps([row for k, row in rows.items() if int(k) not in remove] + add)
+    except RecursionError as error:
+        raise ValueError("Unexpected nesting in the part edit.") from error
+    return parse_parts(edited)
 
 
 @dataclass(frozen=True)

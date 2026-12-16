@@ -87,6 +87,36 @@ class RobotRoundDesktopTests(unittest.TestCase):
         self.assertTrue(app.start_route(mission, app.language.get(), app.difficulty.get(),
                                         mission["prompts"][app.language.get()], parse_route(route)))
 
+    def test_repeat_in_free_play_is_exact_and_reset_clears_it(self):
+        app = self.app
+        app.qwen_ready = True
+        app.controller.obstacles.clear()
+        move = {"role": "assistant", "tool_calls": [{"id": "a", "function": {
+            "name": "move", "arguments": '{"direction":"right","steps":2}'}}]}
+        done = {"role": "assistant", "content": "Moved."}
+        replies = [{"choices": [{"finish_reason": "stop", "message": m}]} for m in (move, done, done)]
+
+        def send(text):
+            app.command.set(text)
+            app.send_qwen()
+            self.wait(lambda: not app.qwen_busy)
+
+        with patch.object(app.qwen, "start"), patch("local_qwen.predict", side_effect=replies) as predict:
+            send("Go right twice")
+            self.assertEqual(app.controller.position, (4, 5))
+            send("now again same move")
+            self.assertEqual(app.controller.position, (6, 5))
+            send("もう一度")
+            self.assertEqual(app.controller.position, (8, 5))
+            self.assertEqual(predict.call_count, 2)
+            send("Which way was that?")
+            self.assertEqual(predict.call_args.args[1][1]["content"], "Go right twice")
+            app.manual("reset")
+            self.assertFalse(app.robot_memory)
+            send("repeat that")
+            self.assertEqual(app.controller.position, (2, 5))
+            self.assertEqual(predict.call_count, 3)
+
     def test_tiles_paste_and_scorecard_without_a_local_model(self):
         app = self.app
         app.tiles[5].invoke()

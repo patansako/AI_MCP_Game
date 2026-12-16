@@ -6,6 +6,7 @@ from concurrent.futures import Future
 from contextlib import suppress
 import json
 from pathlib import Path
+import re
 import socket
 import subprocess
 import threading
@@ -27,10 +28,15 @@ WEIGHTS = BASE.parent / "models/Qwen3.5-4B" / MODEL_FILE
 LOG = SETTINGS.parent / "llama-server.log"
 _MODEL_CACHE = {}
 OBJECT_SETTINGS = {"max_tokens": 1536, "chat_template_kwargs": {"enable_thinking": False}}
+FREEFORM_TEMPERATURE = 0.55
+REPEAT_MOVE = re.compile(
+    r"(?:now[ ,]+)?(?:again(?: same move)?|repeat(?: that| it| the last move| the same move)?|"
+    r"same move(?: again)?|do (?:that|it) again|もう一度(?:同じ動き(?:をして)?)?|もう一回|繰り返して)[.!。！]*",
+    re.I)
 
 
-def predict(model, messages, tools):
-    payload = {"model": model, "messages": messages, "temperature": 0,
+def predict(model, messages, tools, *, temperature: float = 0):
+    payload = {"model": model, "messages": messages, "temperature": temperature,
                "max_tokens": INFERENCE_SETTINGS["max_tokens"], "stream": False}
     if tools is not None:
         payload.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
@@ -132,7 +138,7 @@ class QwenAgent:
                     self.process = subprocess.Popen([str(SERVER), "--model", str(weights),
                         "--alias", "qwen35-game", "--host", "127.0.0.1", "--port", "8081",
                         "--ctx-size", "4096", "--parallel", "1", "--n-gpu-layers", "99",
-                        "--flash-attn", "off",  # Auto stalled inference on this GTX 1660.
+                        "--flash-attn", "off",  # Automatic selection can stall local inference.
                         "--cache-ram", "256", "--ctx-checkpoints", "4",
                         "--jinja", "--reasoning", "off", "--no-webui",
                         "--cors-origins", "localhost", "--no-agent"],
@@ -178,7 +184,8 @@ class QwenAgent:
         self.cancelled.set()
         self._stop_process()
 
-    def execute(self, prompt, attempt_id=None, tool_server=None, *, text_only=False):
+    def execute(self, prompt, attempt_id=None, tool_server=None, *, text_only=False, memory=None,
+                review=None, concept_prompt=None, guide=None):
         """Run one request using queue events only; never retain the Tk window."""
         status = 'Model ready'
         try:
@@ -200,9 +207,9 @@ class QwenAgent:
                 if not accepted.result():
                     return
             if text_only:
-                self.generate_text(prompt)
+                self.generate_text(prompt, review, concept_prompt, guide)
             else:
-                asyncio.run(self.run(prompt) if tool_server is None else self.run(prompt, tool_server))
+                asyncio.run(self.run(prompt, tool_server, memory=memory if attempt_id is None else None))
             if self.cancelled.is_set():
                 status = 'Model stopped - inspect the board before continuing'
         except Exception as error:
@@ -220,20 +227,45 @@ class QwenAgent:
         finally:
             self.emit('finished', status)
 
-    def generate_text(self, prompt):
-        """One object proposal. No tools, board state or previous replies."""
+    def generate_text(self, prompt, review=None, concept_prompt=None, guide=None):
+        """Raw tests always get one call. Only a new Freeform outline uses sampling."""
         with self.operation_lock:
-            if self.cancelled.is_set():
+            concept = None
+            if concept_prompt and not self.cancelled.is_set():
+                self.emit("status", "Planning the silhouette and real-world size…")
+                choice = predict(self.model, [{"role": "user", "content": concept_prompt}], None,
+                                 temperature=FREEFORM_TEMPERATURE if guide else 0)["choices"][0]
+                if self.cancelled.is_set():
+                    return
+                concept = (choice.get("message") or {}).get("content")
+                if choice.get("finish_reason") != "stop" or not isinstance(concept, str):
+                    raise ValueError("Incomplete design brief. Try describing one object.")
+                self.emit("concept", concept)
+                if guide:
+                    prompt = guide(prompt, concept)
+                    self.emit("assembly_prompt", prompt)
+            for attempt in range(2):
+                if self.cancelled.is_set():
+                    return
+                choice = predict(self.model, [{"role": "user", "content": prompt}], None)["choices"][0]
+                if self.cancelled.is_set():
+                    return
+                answer = (choice.get("message") or {}).get("content")
+                try:
+                    if choice.get("finish_reason") != "stop":
+                        raise ValueError("Incomplete model response. Try requesting fewer parts.")
+                    if not isinstance(answer, str):
+                        raise ValueError("Expected a text response.")
+                    if review and not attempt:
+                        review(answer, concept)
+                except ValueError as error:
+                    if not review or attempt:
+                        raise
+                    prompt += f"\nPrevious design rejected: {error}. Return corrected JSON for original request."
+                    self.emit("revision", dict(answer=answer, error=str(error), prompt=prompt))
+                    continue
+                self.emit("answer", answer)
                 return
-            choice = predict(self.model, [{"role": "user", "content": prompt}], None)["choices"][0]
-            if self.cancelled.is_set():
-                return
-            if choice.get("finish_reason") != "stop":
-                raise RuntimeError("Incomplete model response. Try requesting fewer parts.")
-            answer = choice["message"].get("content")
-            if not isinstance(answer, str):
-                raise ValueError("Expected a text response.")
-            self.emit("answer", answer)
 
     def _stop_process(self):
         with self.process_lock:
@@ -247,15 +279,45 @@ class QwenAgent:
                         self.process.wait(timeout=3)
                 self.process = None
 
-    async def run(self, prompt, tool_server=None):
+    async def run(self, prompt, tool_server=None, *, memory=None):
         if not self.operation_lock.acquire(blocking=False):
             raise RuntimeError("Model is busy; wait before sending a command.")
         try:
-            await self._run(prompt, tool_server)
+            await self._run(prompt, tool_server, memory if tool_server is None else None)
         finally:
             self.operation_lock.release()
 
-    async def _run(self, prompt, tool_server):
+    async def _call_tool(self, server, name, arguments, civil=False):
+        token = command_source.set("QWEN")
+        try:
+            task = asyncio.create_task(server.call_tool(name, arguments))
+        finally:
+            command_source.reset(token)
+        try:
+            while not task.done():
+                if self.cancelled.is_set():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                    return
+                await asyncio.sleep(.025)
+            result = task.result()
+            if self._provenance is not None and not result.is_error:
+                self._provenance['tool_support'] = 'observed'
+        except ToolError:
+            if civil:
+                self.emit('scene_rejection', (name, arguments))
+            raise
+        finally:
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+        if self.cancelled.is_set():
+            return
+        return result
+
+    async def _run(self, prompt, tool_server, memory):
         if self.cancelled.is_set():
             return
         server = tool_server if tool_server is not None else self.server
@@ -267,6 +329,31 @@ class QwenAgent:
                      "\nYou are the local model controller. Call one tool per turn. "
                      "Keep answers brief. Do not change the board for an unrelated request. /no_think"},
                     {"role": "user", "content": prompt}]
+        actions = []
+        if memory is not None:
+            previous = memory.copy()
+            memory.clear()
+            if REPEAT_MOVE.fullmatch(prompt.strip()):
+                moves = previous.get("actions", [])
+                if len(moves) != 1 or moves[0][0] != "move":
+                    self.emit("answer", "Which move should I repeat? Give a direction and step count.")
+                    return
+                # An exact repeat authorizes just one previously successful move.
+                arguments = moves[0][1]
+                self.emit("tool", f"Repeat move({json.dumps(arguments)})")
+                result = await self._call_tool(server, "move", arguments)
+                if result is not None:
+                    payload = result.structured_content or {}
+                    if payload.get("success") and not result.is_error:
+                        memory.update(previous, answer=payload.get("message", "")[:240])
+                    self.emit("answer", payload.get("message", "Move rejected."))
+                return
+            if previous:
+                messages[1:1] = [
+                    {"role": "user", "content": previous["request"]},
+                    {"role": "assistant", "content": "Already completed. Actions: " +
+                     json.dumps(previous["actions"]) + "\n" + previous["answer"]}]
+        success = True
         for _ in range(16):
             started = time.monotonic()
             try:
@@ -283,6 +370,8 @@ class QwenAgent:
                 if choice.get("finish_reason") != "stop":
                     raise RuntimeError("Qwen reached its response limit. Read the current board before retrying.")
                 content = message.get("content")
+                if memory is not None and success:
+                    memory.update(request=prompt[:240], actions=actions, answer=(content or "")[:240])
                 if tool_server is not None and content is not None and not isinstance(content, str):
                     raise ValueError("Model returned unsupported answer content. Expected text.")
                 self.emit("answer", content or
@@ -300,34 +389,14 @@ class QwenAgent:
             messages.append({key: message[key] for key in
                              ("role", "content", "tool_calls", "reasoning_content") if key in message})
             self.emit("tool", f"{name}({json.dumps(arguments)})")
-            token = command_source.set("QWEN")
-            try:
-                task = asyncio.create_task(server.call_tool(name, arguments))
-            finally:
-                command_source.reset(token)
-            try:
-                while not task.done():
-                    if self.cancelled.is_set():
-                        task.cancel()
-                        with suppress(asyncio.CancelledError):
-                            await task
-                        return
-                    await asyncio.sleep(.025)
-                result = task.result()
-                if self._provenance is not None and not result.is_error:
-                    self._provenance['tool_support'] = 'observed'
-            except ToolError:
-                if tool_server is not None:
-                    self.emit('scene_rejection', (name, arguments))
-                raise
-            finally:
-                if not task.done():
-                    task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await task
-            if self.cancelled.is_set():
+            result = await self._call_tool(server, name, arguments, tool_server is not None)
+            if result is None:
                 return
             payload = dict(result.structured_content or {})
+            if memory is not None:
+                success = success and bool(payload.get("success")) and not result.is_error
+                if name not in ("get_state", "get_distance_to_target"):
+                    actions.append((name, arguments))
             if tool_server is not None:
                 if payload.get('error_code') == 'EXECUTION_TIMEOUT':
                     raise TimeoutError('The scene tool did not finish in time.')

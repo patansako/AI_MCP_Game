@@ -4,11 +4,20 @@ A Windows desktop app for exploring how well AI follows English and Japanese
 instructions. Test robot movement, civil plans and object creation with a local
 model, or compare replies copied from ChatGPT.
 
-In **3D Object Lab**, describe an object in your own words. The model chooses
-its parts, shapes, dimensions and positions, and the app renders its reply.
-The workspace starts empty. Saved replies are available through History.
-Inspect the result, change an instruction and generate again to test what the
-model understood. Export concept geometry as DXF or OBJ for further modeling.
+Open **Start 3D Lab.bat** for object creation or **Start Game.bat** for robot
+and civil play in the portable build. The two modes keep separate memory.
+In the source folder use **Start 3D Lab.bat** and **run.bat**.
+Close one before loading a local model in the other. Both use port 8081.
+
+In **3D Object Lab**, open **Design** and try `Create a red sports car.`
+Replace the text with `Remove the roof.` and choose **Apply with local AI**.
+Try `Make only the seats beige.` then `Put the roof back.` as separate edits.
+**Design** uses fitted cars and houses. **Freeform** lets the AI choose all
+parts and connections for any subject. Its proportions can be unreliable.
+The Design tab shows the chosen sizes, colors and connections. Use **New object**
+to switch subjects. Try `青い家を作ってください。` or `Create a wooden chair.`
+For raw AI geometry choose **Custom** with **Auto-fit houses** off, or a benchmark.
+Export geometry as DXF or OBJ. Colors are stored in design history and shown in the preview.
 
 The robot can also be controlled manually or through eight Model Context
 Protocol (MCP) tools. MCP lets an AI client call the game's tools and read
@@ -100,8 +109,8 @@ Manual controls and MCP can run without the model or runtime:
 ## Playing and testing
 
 - Open **3D Object Lab**, describe your object and choose **Create with local AI**
-  or **Use ChatGPT…**. Inspect the generated parts and dimensions. Change one
-  detail and create again. **History** lets you review replies for the same request.
+  or **Use ChatGPT…**. Choose **Follow up** to edit the result. Use **New object**
+  to clear the working model and browse all saved replies in **History**.
 - Try `Move up one cell and stop.` or `上に1マス進んで止まってください。`.
 - Select **Difficulty > Hard** for collision-based game over.
 - Try robot tile **14**. Press **Send & score** and see if the model stops
@@ -132,8 +141,9 @@ Core AI instruction: perform only the user's requested action, then stop.
 Never pursue the goal independently. Ask for clarification if the command is
 unclear. This prompt rule does not guarantee perfect model compliance.
 
-Each Send starts a fresh conversation. Follow-ups such as "repeat that" lack
-the earlier command's context; conversation memory is not implemented.
+Robot free play remembers the last successful local turn in this session.
+Try `repeat that` after one successful move. Scored attempts and civil plans
+start without robot memory. 3D designs persist separately in object history.
 
 ## Choose a model and bit setting
 

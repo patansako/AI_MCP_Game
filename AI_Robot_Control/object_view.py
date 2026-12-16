@@ -12,6 +12,16 @@ COLORS = {
     "wheel": (85, 99, 125), "cabin": (73, 139, 181), "body": (243, 214, 163),
     "other": (156, 174, 230),
 }
+HOUSE_COLORS = {
+    "front_wall": (249, 224, 180), "side_wall": (249, 224, 180), "back_wall": (249, 224, 180),
+    "gable_wall": (242, 210, 155), "roof_left": (182, 72, 47), "roof_right": (195, 80, 50),
+    "ridge": (136, 54, 41), "chimney": (177, 100, 72), "cap": (88, 84, 84),
+    "plinth": (128, 127, 120), "step": (186, 179, 162), "sill": (255, 246, 217),
+    "frame": (62, 66, 72), "trim": (255, 248, 225), "panel": (151, 74, 41),
+    "handle": (255, 202, 95),
+    "siding": (205, 175, 134), "seam": (149, 57, 41),
+    "vent_trim": (255, 248, 225), "vent": (53, 59, 70), "louver": (190, 162, 124),
+}
 
 
 def raster(width, height, scene, yaw, tilt):
@@ -84,7 +94,8 @@ class Preview(tk.Canvas):
         self.draw()
 
     def show(self, parts):
-        self.scene = [(*mesh(p), COLORS[role(p)]) for p in parts]
+        self.scene = [(*mesh(p), getattr(p, "color", ()) or HOUSE_COLORS.get(p.name, COLORS[role(p)]))
+                      for p in parts]
         self.draw()
 
     def draw(self):

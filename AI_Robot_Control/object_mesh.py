@@ -1,10 +1,36 @@
 """Closed component meshes shared by the preview and both text exporters."""
 
-from math import cos, pi, sin, tau
+from dataclasses import dataclass
+from math import cos, pi, radians, sin, tau
+
+from objects3d import Part
+
+
+@dataclass(frozen=True)
+class Solid(Part):
+    """Design-mode metadata stays out of the eight-field benchmark format."""
+    color: tuple = ()
+    yaw: float = 0
+    profile: tuple = ()
 
 
 def mesh(part, sides=24):
     """Return vertices in mm and outward-facing polygons with zero-based indices."""
+    points, faces = _mesh(part, sides)
+    if isinstance(part, Solid) and part.yaw:
+        # Keep the specified outer dimensions so face anchors stay valid.
+        a = radians(part.yaw)
+        xy = [(cos(a)*(x-part.x)-sin(a)*(y-part.y), sin(a)*(x-part.x)+cos(a)*(y-part.y))
+              for x, y, _ in points]
+        xs, ys = zip(*xy)
+        x0, y0 = min(xs), min(ys)
+        sx, sy = part.w/(max(xs)-x0), part.d/(max(ys)-y0)
+        points = [(part.x-part.w/2+(x-x0)*sx, part.y-part.d/2+(y-y0)*sy, z)
+                  for (x, y), (_, _, z) in zip(xy, points)]
+    return points, faces
+
+
+def _mesh(part, sides):
     points, faces = [], []
     shape = part.shape
 
@@ -20,10 +46,37 @@ def mesh(part, sides=24):
                            part.z + (z + 1) * part.h / 2))
         return indices
 
-    if shape in ("box", "gable"):
+    if shape == "ring":
+        # A closed tube around Z. Split curved quads for the flat-face rasterizer.
+        rings = [ring(((.74+.26*cos(t))*cos(a), (.74+.26*cos(t))*sin(a), sin(t))
+                      for t in (tau*j/12 for j in range(12)))
+                 for a in (tau*i/sides for i in range(sides))]
+        for i, row in enumerate(rings):
+            prev = rings[i-1]
+            for j, vertex in enumerate(row):
+                faces.extend([[prev[j-1], row[j-1], vertex], [prev[j-1], vertex, prev[j]]])
+        return points, faces
+
+    if shape in ("box", "gable", "slope_left", "slope_right", "wedge", "taper", "polygon"):
         cross = [(-1, -1), (1, -1)] + ([(0, 1)] if shape == "gable" else [(1, 1), (-1, 1)])
-        front, back = (ring((x, y, z) for x, z in cross) for y in (-1, 1))
-        faces.extend([front, back[::-1]])
+        if shape.startswith("slope_"):
+            thickness = 2*130/part.h
+            cross = [(-1, -1), (1, 1-thickness), (1, 1), (-1, -1+thickness)]
+            if shape == "slope_right":
+                cross = [(-x, z) for x, z in reversed(cross)]
+        if shape == "wedge":
+            cross = [(-1, -1), (1, -1), (1, 1)]
+        elif shape == "taper":
+            cross = [(-1, -1), (1, -1), (.62, 1), (-.62, 1)]
+        elif shape == "polygon":
+            cross = part.profile
+        front, back = (ring((x, y*(.88-.12*z if shape == "taper" else 1), z)
+                            for x, z in cross) for y in (-1, 1))
+        if len(cross) <= 4:
+            faces.extend([front, back[::-1]])
+        else:
+            for cap in (front, back[::-1]):
+                faces.extend([[cap[0], cap[i-1], cap[i]] for i in range(2, len(cap))])
         for i in range(len(front)):
             faces.append([front[i-1], back[i-1], back[i], front[i]])
         return points, faces
@@ -31,9 +84,12 @@ def mesh(part, sides=24):
     def circle(r, z):
         if r == 0:
             return ring([(0, 0, z)])
-        return ring((r * cos(tau * i / sides), r * sin(tau * i / sides), z) for i in range(sides))
+        ry = r/sin(pi/3) if shape == "hexagon" else r
+        return ring((r * cos(tau * i / sides), ry * sin(tau * i / sides), z) for i in range(sides))
 
-    if shape == "ellipsoid":
+    if shape == "hexagon":
+        sides = 6
+    if shape in ("ellipsoid", "sphere"):
         angles = [pi * i / (sides // 2) for i in range(1, sides // 2)]
         rings = [circle(0, -1), *(circle(sin(a), -cos(a)) for a in angles), circle(0, 1)]
     else:

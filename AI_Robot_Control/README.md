@@ -63,8 +63,14 @@ quantization, settings and capability profile. Do not publish local settings.
    in-flight model response may take up to its 90-second timeout to finish; Send
    becomes available when that worker ends. Already completed steps are retained.
 
-One command runs at a time. Each request starts a fresh conversation; the current
-board is available through tools, but previous conversation text is not retained.
+One command runs at a time. Robot free play remembers the last successful
+local request, actual actions and answer, with text limited to 240 characters
+per message. The board tools provide the current position. After a single
+successful directional move, `repeat that`, `now again same move` or `もう一度`
+replays the same move once through the controller. These shortcuts ask for
+clarification if there is no single move to repeat. Reset, manual board edits,
+Stop, mission loads and model changes clear this memory. Scored runs, civil
+plans and 3D creation never receive this robot context.
 The core AI instruction is to perform only the requested action and then stop.
 The target is not an implicit task: goal navigation requires an explicit user
 request. Ambiguous commands, including references to unavailable previous commands,
@@ -92,17 +98,112 @@ robot passed through the goal before hitting something.
 
 ### 3D Object Lab
 
-Open **3D Object Lab** and type your instruction in the empty field. Try
-`Create a table 1240 mm wide with four square legs.` Choose **Create with local AI**.
-The AI chooses the parts, shapes, sizes and positions. The viewer draws only
-what the reply describes, including any mistakes. Change 1240 to 1680 and
-create it again to see which measurements changed. Editing the instruction
-clears the preview and disables export until you have a result.
-The lab starts with an empty instruction and preview. Selecting Tree, House or
-Car supplies an instruction. The model generates the geometry for each new run.
+Launch **Start 3D Lab.bat** (or `app.py --objects`) to work without a robot board
+or MCP server. **Choose model…** selects a GGUF file and the first request loads
+it. The standalone lab remembers its successful selection in `object_selection.json`.
+On first use it tries the game selection and then the default Qwen file.
+Close the other app before loading local AI since both use port 8081. You can
+also open **3D Object Lab** in the game to reuse the loaded model.
+
+#### Design mode
+
+The standalone lab starts in **Design**. In the game choose **Design** from
+the Prompt menu. Type up to 500 characters in English or Japanese and choose
+**Create with local AI**. Inspect **Design**, rotate the preview, then replace
+the text to edit that result. Check for **Apply with local AI**. Choose **New
+object** to switch subjects. Blank input shows saved results in **History**.
+
+| First request | Follow-up |
+|---|---|
+| Create a red sports car. | Change only the wheels to blue. |
+| Build a red SUV. | Change the roof to black. |
+| Create a red sports car. | Remove the roof. |
+| 屋根のない青い車を作ってください。 | 屋根を戻して。 |
+| 青い家を作ってください。 | 窓を4つにして、玄関のドアの幅を1100mmに変更してください。 |
+| Create a wooden chair. | Make only the seat green. |
+| 青いデスクランプを作ってください。 | 全体を2倍の大きさにしてください。 |
+
+For new general objects the local model estimates the silhouette and scale,
+then proposes groups of shapes and how to join them. The engine combines
+the two answers. It fits the estimated width and height when no measurements
+are supplied, with up to 18 groups and 64 solids. Repeated legs and wheels
+use a single group. A selected design supplies the base for the next edit.
+Pasting a reply uses the assembly directly without the preliminary estimate.
+
+For common house and passenger car requests the model edits a compact set
+of defaults in one step. The lab fits the geometry including frames, roof
+slopes or wheel pairs. The car length and width describe the body. Bumpers
+and mirrors can extend beyond it. House size excludes overhangs.
+SUVs start taller than sports cars. The roof follows the body paint until
+you give it a separate color. If you type only `Change the roof`, the lab
+asks what to change and keeps the current object visible.
+Opening a car removes the closed cabin, roof and pillars and shows a sloped
+windshield, dashboard and two seats. Try `Make only the seats beige.` followed
+by `Put the roof back.` Seat color stays in the design when covered.
+
+#### Freeform mode (experimental)
+
+Choose **Freeform** in the Prompt menu to let Qwen select shapes and
+connections for any subject, including cars and houses. The prompt has no
+complete object examples. Only new outlines use sampling (temperature 0.55)
+to allow variation. The next call receives the proposed silhouette. The lab
+fits part groups, including repeated legs and wheels, and stores the plan for
+edits. Compare **Reply** with **Design** to see the resolved groups.
+Try `Build a brass desk lamp with a round base and a green shade.` followed
+by `Remove the shade.` The model can still choose poor proportions or omit
+features. For fitted cars and houses select **Design**.
+
+Freeform uses the same list of available solids for planning and assembly.
+For example, a thin cylinder can represent a circle and a narrow box can
+represent a line. Try `Build a red SUV car`. The lab checks for a wheel
+group and a separate roof on a closed SUV. It bounds estimated vehicle
+proportions during initial fitting unless you supply measurements.
+For standard SUV and sports car groups, the lab fits the body and sloping
+windows together and sizes the roof to the cabin's upper surface. Empty
+window placeholders can become part of the cabin glass. Request separate
+windows if you need to edit them individually. Try `Build a blue table with
+four wooden legs and a yellow ball on top` to test corner supports and
+centered placement. Old history keeps its original geometry. Choose **New
+object** for the updated fitting rules.
+
+1. Open **Parts** to see the IDs. Use **Follow up** and enter
+   `Make the roof black` or `Make wheels:2 silver` using the IDs shown.
+   Numbered copies support individual colors. Dimensions and attachments
+   are shared by the group. Changing a parent can move attached parts.
+2. Choose **Save object** in Freeform or Design to keep an editable JSON
+   file with the current plan, scale and colors. It can include AI descriptions
+   of the request. It does not include the full chat or the model weights.
+3. Choose **Import** to open that file and type a change directly. Import
+   restores the original mode. Use **New object** to leave the edit.
+
+Design checks include connected bounds, duplicate parts and common requested
+measurements, components and colors. The local model gets one chance to
+correct a rejected assembly. A failed edit retains the previous model.
+Inspect **Reply** and **Prompt** for the model responses and inputs. The
+model receives text only. Bounds cannot establish actual surface contact
+or resemblance. Complex details, visual style and estimates may be wrong.
+Colors appear in the preview and history. OBJ and DXF export geometry only.
+
+#### Custom and raw tests
+
+1. In **Custom**, type `Build a house with two windows and a door.` Choose **Create with local AI**.
+2. Click **Follow up**, type `Add a chimney and widen the door to 1100 mm.`
+   and choose **Apply with local AI**. For an assisted house, replacing the
+   text also edits the latest displayed design. A rejected edit keeps the
+   previous preview. For other models, click **Follow up** before each edit.
+3. Use **New object** to start over. Blank **Custom** shows all saved replies
+   in **History**. Select one and choose **Follow up** to resume it.
+
+**Auto-fit houses** detects common English and Japanese house descriptions in
+Custom. Qwen updates a default single-storey design in whole millimeters. The
+lab calculates the wall gaps, recessed door, framed windows, roof slopes and trim.
+It supports up to eight front windows, one optional door, a flat or gable roof,
+and an optional chimney. **Checks** shows the resulting parameters. **Reply**
+shows the model's actual fields. Assisted designs are unscored. Disable the
+checkbox for free-form geometry or use the separate **House** benchmark.
 
 **Custom** accepts up to 500 characters. Judge the match to your words in
-**Parts** and the preview. Its four checks cover only the part budget,
+**Parts** and the preview. For free-form models the four checks cover the part budget,
 ground level, connected bounds and duplicate geometry.
 
 For repeatable tests, the **Prompt** menu offers English and Japanese
@@ -115,8 +216,11 @@ field only. Editing it switches to **Custom**.
   4200 × 1800 mm body and axles 2600 mm apart. A model can remember all four
   wheels and still turn them the wrong way or leave them floating.
 
-With a loaded model, the game sends one text request
-without robot tools, previous conversation, examples or scoring rules. The
+Custom and benchmark tests send one text request without robot tools or scoring rules.
+Fresh requests start empty. Follow-ups include the selected design, or the
+numbered parts and preceding request for free-form objects. The model can add,
+replace or remove parts. The lab validates the complete result and preserves
+untouched parts. Large part lists over 3200 serialized characters need a smaller model. The
 object request allows 1536 output tokens. A token is a small unit of model
 text. Incomplete or invalid replies are unscored. **Stop** discards the pending
 attempt when the worker finishes. The robot mission stays separate.
@@ -124,11 +228,10 @@ attempt when the worker finishes. The robot mission stays separate.
 For a manual comparison, choose **Use ChatGPT…**, copy the request to a
 fresh chat, paste the reply and choose **Build & check**. The game labels
 pasted replies as unverified. Choose a saved reply explicitly in **History**
-to review a previous attempt for the same prompt and test. A new run always
-requests fresh geometry. Drag to rotate or select a
+to review a previous attempt for the same prompt and test. Drag to rotate or select a
 fixed view. Check **Parts**, **Reply** and **Prompt** to diagnose mistakes.
 
-The game requests up to 18 parts. Each JSON row contains a name, shape,
+Fresh free-form requests ask for up to 18 parts. Each JSON row contains a name, shape,
 X, Y, Z, width, depth and height. All lengths use millimeters. X and Y locate
 the center of the footprint, Z measures the bottom above ground. The viewer
 can show up to 40 parts so you can inspect a budget overrun. Only validated
@@ -144,7 +247,8 @@ trials before drawing conclusions about a model.
 polygon surfaces grouped by part. A mesh is a collection of flat faces that
 approximate a surface. Import with one unit per millimeter and Z up. These
 are concept meshes with separate, potentially overlapping components.
-They contain no parametric constraints, cutouts, materials or solid unions.
+House openings are gaps between wall pieces. The exports contain no
+parametric constraints, materials or solid unions.
 Verify scale, placement and topology in your modeling software before reuse.
 Import into AutoCAD, Blender or another modeling tool has not been validated.
 
@@ -447,6 +551,8 @@ completed. Closing the app resolves active and queued commands as failed.
 | `tests/test_local_qwen.py` | Model tool execution, cancellation, validation and startup reuse |
 | `tests/test_model_settings.py` / `tests/test_model_ui.py` | Metadata/settings bounds and model-selection UI |
 | `objects3d.py` / `object_lab.py` | Object prompts, reply validation, checks, history and model submission |
+| `house.py` | Assisted house parameters, fit checks and detailed geometry |
+| `design.py` | Object concepts, part relationships, fitted cars, colors and edits |
 | `object_mesh.py` / `object_view.py` | Surface mesh export and rotatable preview |
 | `tests/test_object_lab.py` | Empty startup, fresh replies, parsing, checks and exports |
 | `.gitignore` | Excludes environments, local settings, histories, exports, weights, binaries and logs |

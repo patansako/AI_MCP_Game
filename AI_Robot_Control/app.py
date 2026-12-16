@@ -19,7 +19,7 @@ from campaign_ui import build_test, chatgpt_dialog, draw_plan, show_history, sho
 from mcp_server import (ATTEMPT_BEARER_PREFIX, CHALLENGE_PATHS, CommandBridge,
                         create_civil_server, create_server, game_http_app)
 from local_qwen import QwenAgent, WEIGHTS
-from object_lab import ObjectLab
+from object_lab import ObjectLab, Studio
 from robot import RobotController, resolve
 from missions import (MISSIONS, ADVANCED, ROBOT_MISSIONS, HISTORY, evaluate, load_results, save_result, summary,
                       attempt_metadata, comparison_summary, LEGACY_HISTORY, import_legacy_history)
@@ -41,6 +41,37 @@ class GameHTTPServer(uvicorn.Server):
     async def on_tick(self, counter):
         # Uvicorn skips graceful shutdown if should_exit is set during startup.
         return self.stop_requested.is_set() or await super().on_tick(counter)
+
+
+def configure_style(root):
+    root.configure(bg=BG)
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    style.configure("TFrame", background=BG)
+    style.configure("TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 10))
+    style.configure("Title.TLabel", font=("Segoe UI", 17, "bold"))
+    style.configure("Section.TLabel", font=("Segoe UI", 11, "bold"), foreground=BLUE)
+    style.configure("Muted.TLabel", foreground=MUTED)
+    style.configure("TButton", background=PANEL, foreground=TEXT, padding=(10, 5), borderwidth=0)
+    style.map("TButton", background=[("active", "#2b4058")], foreground=[("disabled", "#8292ab")])
+    style.configure("Accent.TButton", background=GREEN, foreground=BG, font=("Segoe UI", 10, "bold"))
+    style.map("Accent.TButton", background=[("disabled", PANEL), ("active", "#99f7cb")],
+              foreground=[("disabled", "#8292ab")])
+    style.configure("TCheckbutton", background=BG, foreground=TEXT)
+    style.map("TCheckbutton", background=[("active", PANEL)])
+    style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=25)
+    style.map("Treeview", background=[("selected", "#265673")])
+    style.configure("TCombobox", padding=3, background=GRID, arrowcolor=BLUE, bordercolor=GRID)
+    style.map("TCombobox", fieldbackground=[("readonly", PANEL), ("disabled", PANEL)],
+              foreground=[("disabled", MUTED), ("readonly", TEXT)],
+              selectbackground=[("readonly", PANEL)], selectforeground=[("readonly", TEXT)],
+              background=[("active", "#30485d")])
+    style.configure("Tile.TButton", padding=(2, 5), font=("Segoe UI", 9, "bold"))
+    style.configure("Cleared.Tile.TButton", foreground=GREEN, background="#163933")
+    style.configure("Current.Tile.TButton", foreground=BG, background=BLUE)
+    style.map("Current.Tile.TButton", background=[("active", "#99dbff")])
+    style.configure("TSpinbox", fieldbackground=PANEL, foreground=TEXT, arrowsize=14)
+    style.configure("TEntry", fieldbackground=PANEL, foreground=TEXT, insertcolor=TEXT, padding=4)
 
 
 class RobotApp:
@@ -72,40 +103,14 @@ class RobotApp:
         self.challenges = CHALLENGES.copy()
         self.robot_result = None
         self.object_lab = None
+        self.robot_memory = {}
         self.suggested_command = None
         self.results = []
         self.history_path = HISTORY
         root.title("AI Robot Control")
         root.geometry(f"1120x{min(910, max(710, root.winfo_screenheight() - 90))}")
         root.minsize(1000, 710)
-        root.configure(bg=BG)
-        style = ttk.Style(root)
-        style.theme_use("clam")
-        style.configure("TFrame", background=BG)
-        style.configure("TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 10))
-        style.configure("Title.TLabel", font=("Segoe UI", 17, "bold"))
-        style.configure("Section.TLabel", font=("Segoe UI", 11, "bold"), foreground=BLUE)
-        style.configure("Muted.TLabel", foreground=MUTED)
-        style.configure("TButton", background=PANEL, foreground=TEXT, padding=(10, 5), borderwidth=0)
-        style.map("TButton", background=[("active", "#2b4058")], foreground=[("disabled", "#8292ab")])
-        style.configure("Accent.TButton", background=GREEN, foreground=BG, font=("Segoe UI", 10, "bold"))
-        style.map("Accent.TButton", background=[("disabled", PANEL), ("active", "#99f7cb")],
-                  foreground=[("disabled", "#8292ab")])
-        style.configure("TCheckbutton", background=BG, foreground=TEXT)
-        style.map("TCheckbutton", background=[("active", PANEL)])
-        style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=25)
-        style.map("Treeview", background=[("selected", "#265673")])
-        style.configure("TCombobox", padding=3, background=GRID, arrowcolor=BLUE, bordercolor=GRID)
-        style.map("TCombobox", fieldbackground=[("readonly", PANEL), ("disabled", PANEL)],
-                  foreground=[("disabled", MUTED), ("readonly", TEXT)],
-                  selectbackground=[("readonly", PANEL)], selectforeground=[("readonly", TEXT)],
-                  background=[("active", "#30485d")])
-        style.configure("Tile.TButton", padding=(2, 5), font=("Segoe UI", 9, "bold"))
-        style.configure("Cleared.Tile.TButton", foreground=GREEN, background="#163933")
-        style.configure("Current.Tile.TButton", foreground=BG, background=BLUE)
-        style.map("Current.Tile.TButton", background=[("active", "#99dbff")])
-        style.configure("TSpinbox", fieldbackground=PANEL, foreground=TEXT, arrowsize=14)
-        style.configure("TEntry", fieldbackground=PANEL, foreground=TEXT, insertcolor=TEXT, padding=4)
+        configure_style(root)
         root.columnconfigure(0, weight=1)
         root.rowconfigure(2, weight=1)
         header = ttk.Frame(root, padding=(20, 9, 20, 5))
@@ -532,6 +537,7 @@ class RobotApp:
         self.selection_changed()
 
     def selection_changed(self, event=None):
+        self.robot_memory = {}
         self.qwen_ready = False
         self.comparison.set("Numbered tiles load robot missions. Green marks local AI clears in this language.")
         if not self.model_loading:
@@ -693,6 +699,7 @@ class RobotApp:
     def update_mission_prompt(self, event=None):
         if self.qwen_busy or self.attempt:
             return
+        self.robot_memory = {}
         mission = self.selected_mission()
         civil = mission["id"] in CIVIL_BY_ID
         if self.command.get() == self.suggested_command:
@@ -722,6 +729,9 @@ class RobotApp:
             self.attempt["actions"][-1]["blocked_at"] = point
 
     def guard_mission(self, name, args, source):
+        if source != "QWEN" and name not in self.controller.read_only:
+            # Detach any in-flight free-play worker from the new board's memory.
+            self.robot_memory = {}
         if self.attempt:
             owner = "EXTERNAL" if self.external_active() else "PASTED" if "directions" in self.attempt else "QWEN"
             if source != owner and name not in self.controller.read_only:
@@ -744,6 +754,7 @@ class RobotApp:
         self.command_entry.focus_set()
 
     def load_challenge(self, mission, language):
+        self.robot_memory = {}
         self.robot_result = None
         if mission["id"] in CIVIL_BY_ID:
             self.civil_mission = mission
@@ -1093,7 +1104,9 @@ class RobotApp:
         arguments = (prompt, attempt_id)
         if self.civil_scene is not None:
             arguments += (self.civil_server,)
-        threading.Thread(target=self.qwen.execute, args=arguments, name="qwen-command", daemon=True).start()
+        options = {"memory": self.robot_memory} if self.civil_scene is None and not self.attempt else {}
+        threading.Thread(target=self.qwen.execute, args=arguments, kwargs=options,
+                         name="qwen-command", daemon=True).start()
         return "break"
 
     def run_qwen(self, prompt):
@@ -1103,6 +1116,7 @@ class RobotApp:
         if self.end_route("stopped") or self.end_external("stopped"):
             return
         self.qwen.cancelled.set()
+        self.robot_memory = {}
         self.qwen_status.set("Stopping Qwen - waiting for any current response...")
         self.stop_button.configure(state="disabled")
 
@@ -1251,7 +1265,17 @@ def main():
     parser = argparse.ArgumentParser(description="AI Robot Control desktop simulation")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-qwen", action="store_true", help="Run manual/MCP controls without starting the local model")
+    parser.add_argument("--objects", action="store_true", help="Open only 3D Object Lab without robot or MCP")
     args = parser.parse_args()
+    if args.objects:
+        root = tk.Tk()
+        configure_style(root)
+        studio = Studio(root, use_model=not args.no_qwen)
+        try:
+            root.mainloop()
+        finally:
+            studio.qwen.close()
+        return
     if not 1024 <= args.port <= 65535:
         parser.error("Port must be between 1024 and 65535.")
     history_error = None

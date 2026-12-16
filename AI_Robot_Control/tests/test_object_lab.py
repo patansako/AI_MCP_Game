@@ -11,10 +11,10 @@ from tkinter import ttk
 import unittest
 from unittest.mock import patch
 
-from app import RobotApp
-from object_lab import load_history
+from app import RobotApp, configure_style
+from object_lab import Studio, load_history
 from object_mesh import export_text, mesh
-from objects3d import CHALLENGES, SHAPES, Part, checks, object_prompt, parse_parts
+from objects3d import CHALLENGES, SHAPES, Part, apply_edit, checks, object_prompt, parse_parts
 
 # Known geometry for testing the checks and exports. The game has no access to these fixtures.
 EXAMPLES = {
@@ -54,6 +54,17 @@ def reply(kind):
 
 
 class ObjectTests(unittest.TestCase):
+    def test_edits_revalidate_changes_without_mutating_the_original(self):
+        original = EXAMPLES["Car"].copy()
+        changed = apply_edit('{"remove":[2],"replace":{"1":["base","box",0,0,0,100,200,300]}}', original)
+        self.assertEqual(changed[1:], original[2:])
+        self.assertEqual(changed[0].name, "base")
+        for bad in ('{"remove":[true]}', '{"replace":{"999":[]}}', '{"add":[["fake"]]}',
+                    '{"remove":[1],"replace":{"1":[]}}', '{"add":[["bad","box",0,0,0,-1,10,10]]}'):
+            with self.assertRaises(ValueError):
+                apply_edit(bad, original)
+        self.assertEqual(original, EXAMPLES["Car"])
+
     def test_examples_and_private_checks(self):
         for kind in EXAMPLES:
             for precision in (0, 1):
@@ -124,6 +135,45 @@ class ObjectTests(unittest.TestCase):
                         self.assertAlmostEqual(float(codes[str(axis*10+i)]), expected)
 
 
+class StudioTests(unittest.TestCase):
+    def test_standalone_lab_needs_no_game_and_sends_only_the_selected_design(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = tk.Tk()
+        configure_style(root)
+        with patch("object_lab.HISTORY", folder/"history.jsonl"), patch("object_lab.SETTINGS", folder/"settings.json"):
+            studio = Studio(root, use_model=False)
+        lab = studio.object_lab
+        self.addCleanup(gc.collect)
+        self.addCleanup(studio.qwen.close)
+        self.addCleanup(lab.close)
+        self.assertIsNone(studio.qwen.server)
+        self.assertIs(lab.window, root)
+        path = folder / "test.gguf"
+        path.touch()
+        with patch("object_lab.filedialog.askopenfilename", return_value=str(path)):
+            lab.browse.invoke()
+        self.assertEqual(studio.qwen.weights, path)
+        lab.instruction.insert("end", "窓が2つある家を作って")
+        root.update()
+        lab.record(lab.prompt(), '{"windows":2,"width":9300}', "test")
+        lab.follow.invoke()
+        lab.instruction.insert("end", "Add a chimney.")
+        root.update()
+        with patch.object(studio.qwen, "start"), patch("local_qwen.predict", return_value={
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"chimney":true}'}}]}) as predict:
+            lab.local.invoke()
+            deadline = time.monotonic() + 5
+            while lab.running:
+                self.assertLess(time.monotonic(), deadline)
+                root.update()
+                time.sleep(.01)
+        self.assertIn('"width":9300', predict.call_args.args[1][0]["content"])
+        self.assertIsNone(predict.call_args.args[2])
+        self.assertTrue(any(p.name == "chimney" for p in lab.parts))
+        self.assertFalse(studio.qwen_busy)
+        self.assertFalse((folder/"history.jsonl").exists())
+
+
 class ObjectDesktopTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -140,6 +190,7 @@ class ObjectDesktopTests(unittest.TestCase):
         self.app.qwen._provenance = {"name": "Test model", "quantization": "Q4_K_M"}
         self.app.choose_robot(self.app.selected_mission())
         self.lab = self.app.open_object_lab()
+        assert self.lab is not None
         self.root.update()
 
     def wait(self, done):
@@ -155,6 +206,105 @@ class ObjectDesktopTests(unittest.TestCase):
         self.app.shutdown_thread.join(4)
         self.app.server_thread.join(4)
         gc.collect()
+
+    def test_replacing_house_instructions_keeps_the_latest_design(self):
+        lab = self.lab
+        assert lab is not None
+        lab.instruction.insert("end", "Create a realistic single-storey house.")
+        self.root.update()
+        lab.record(lab.prompt(), '{"windows":2,"door":true,"chimney":true,"roof_rise":1900}', "test")
+        original_door = next(p for p in lab.parts if p.name == "door")
+        lab.instruction.delete("1.0", "end")
+        self.root.update()
+        self.assertTrue(lab.parts)
+        self.assertEqual(str(lab.local["state"]), "disabled")
+        lab.instruction.insert("end", "Change the roof to a flat roof and increase the number of front windows "
+                                "to four. Keep the chimney and existing door dimensions.")
+        self.root.update()
+        self.assertEqual(lab.local["text"], "Apply with local AI")
+        self.assertIn('"chimney":true', lab.prompt())
+        self.assertNotIn("JSON array", lab.prompt())
+        lab.record(lab.prompt(), '{"roof_rise":0,"windows":4}', "test")
+        self.assertEqual(sum(p.name == "window" for p in lab.parts), 4)
+        self.assertTrue(any(p.name == "chimney" for p in lab.parts))
+        # The opening includes the frame. The recessed door panel is smaller.
+        assert lab.current is not None and lab.current[2] is not None
+        design = lab.current[2]
+        self.assertEqual((design["door_width"], design["door_height"]), (900, 2100))
+        self.assertEqual([p for p in lab.parts if p.name == "door"], [original_door])
+        lab.instruction.delete("1.0", "end")
+        lab.instruction.insert("end", "玄関ドアの幅を1100mmに変更してください。")
+        self.root.update()
+        self.assertIn('"roof_rise":0', lab.prompt())
+        self.assertIn('"windows":4', lab.prompt())
+        lab.new.invoke()
+        self.assertFalse(lab.parts)
+        lab.history.current(0)
+        lab.replay()
+        lab.instruction.insert("end", "Remove the chimney.")
+        self.root.update()
+        self.assertIn('"windows":4', lab.prompt())
+        lab.new.invoke()
+        lab.instruction.insert("end", "Build a car.")
+        self.root.update()
+        self.assertEqual(lab.prompt(), object_prompt("Build a car."))
+
+    def test_custom_house_edit_history_and_fresh_tests(self):
+        lab = self.lab
+        assert lab is not None
+        lab.instruction.insert("end", "Build a house with windows and a door")
+        self.root.update()
+        self.assertIn("Current design", lab.prompt())
+        lab.record(lab.prompt(), '{"width":9500,"windows":2}', "test")
+        lab.follow.invoke()
+        lab.instruction.insert("end", "Add a window")
+        self.root.update()
+        self.assertIn('"width":9500', lab.prompt())
+        original = lab.parts.copy()
+        lab.record(lab.prompt(), '{"windows":99}', "test")
+        self.assertEqual(lab.parts, original)
+        lab.record(lab.prompt(), '{"windows":3}', "test")
+        self.assertEqual(sum(p.name == "window" for p in lab.parts), 3)
+        saved = lab.parts.copy()
+        lab.close()
+        lab = self.app.open_object_lab()
+        assert lab is not None
+        self.assertFalse(lab.parts)
+        lab.history.current(0)
+        lab.replay()
+        self.assertEqual(lab.parts, saved)
+        lab.follow.invoke()
+        lab.instruction.insert("end", "煙突を追加")
+        self.root.update()
+        self.assertIn('"windows":3', lab.prompt())
+        lab.new.invoke()
+        self.assertFalse(lab.parts)
+        lab.kind.set("House")
+        lab.reset()
+        self.assertEqual(lab.prompt(), object_prompt(CHALLENGES["House"][0][0]))
+
+    def test_freeform_follow_up_uses_selected_parts_and_cancellation_keeps_them(self):
+        lab = self.lab
+        assert lab is not None
+        lab.instruction.insert("end", "Build a pedestal.")
+        self.root.update()
+        lab.record(lab.prompt(), '[["base","box",0,0,0,500,500,700]]', "test")
+        lab.follow.invoke()
+        lab.instruction.insert("end", "Add a round cap.")
+        self.root.update()
+        self.assertIn('"1":["base","box",0,0,0,500,500,700]', lab.prompt())
+        with patch.object(self.app.qwen, "start"), patch("local_qwen.predict"):
+            lab.run()
+            lab.stop()
+            self.wait(lambda: not lab.running)
+        self.assertEqual(len(lab.parts), 1)
+        lab.record(lab.prompt(), '{"add":[["cap","cylinder_z",0,0,700,600,600,100]]}', "test")
+        self.assertEqual([p.name for p in lab.parts], ["base", "cap"])
+        lab.follow.invoke()
+        lab.instruction.insert("end", "Make the cap taller.")
+        self.root.update()
+        self.assertIn('"2":["cap"', lab.prompt())
+        self.assertNotIn("Current design", lab.prompt())
 
     def test_blank_start_and_generate_only_from_current_reply(self):
         lab = self.lab

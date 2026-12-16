@@ -14,7 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 APP = Path(__file__).resolve().parent
 APP_FILES = ("app.py", "campaign_ui.py", "civil.py", "local_qwen.py",
-             "object_lab.py", "object_mesh.py", "object_view.py", "objects3d.py",
+             "object_lab.py", "object_mesh.py", "object_view.py", "objects3d.py", "house.py", "design.py",
              "mcp_server.py", "missions.py", "model_settings.py", "robot.py")
 PACKAGES = set("""
     annotated-types anyio attrs cffi click colorama cryptography h11 httpcore2 httpx2 idna
@@ -114,6 +114,7 @@ def build(output, crt):
         candidate = Path(folder) / output.name
         with ZipFile(candidate, "x", ZIP_DEFLATED, compresslevel=1) as bundle:
             bundle.write(APP / "portable_start.bat", "Start Game.bat")
+            bundle.write(APP / "Start 3D Lab.bat", "Start 3D Lab.bat")
             bundle.write(APP / "PORTABLE.md", "README.md")
             bundle.write(APP / "runtime/README.md", "notices/llama-cpp-runtime.md")
             for name in APP_FILES:

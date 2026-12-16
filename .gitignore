@@ -20,9 +20,16 @@
 # Personal scores, test outputs and local implementation notes
 *.jsonl
 selection.json
+object_selection.json
 *.dxf
 *.obj
 /qwen_test/*.json
 /qwen_test/*.png
+/qwen_test/*.html
+/.codex/
+/.claude/
+/AGENTS.md
+/docs/PROJECT_GRAPH.md
+/tools/context.py
 /AI_Robot_Control/docs/superpowers/
 /docs/superpowers/

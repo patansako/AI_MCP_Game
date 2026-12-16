@@ -1,6 +1,10 @@
 # AI MCP Game for Windows x64
 
-Extract the entire ZIP to a local folder and double-click **Start Game.bat**.
+Extract the entire ZIP to a local folder. Double-click **Start Game.bat** for
+robot and civil play or **Start 3D Lab.bat** for standalone object creation.
+The two modes have separate memory. Load local AI in one app at a time because
+both use port 8081. Robot free play remembers one successful turn. Try
+`repeat that` after a single move. Reset clears this memory.
 Python and Tcl/Tk are included. You can move the game folder after extraction.
 You can play the robot manually or connect a local MCP client immediately,
 including on a PC without model weights.
@@ -19,14 +23,22 @@ or **Run ×3** after loading a model. Open **History, replay & review** to see
 your attempts.
 Use **Robot scorecard** to review robot attempts.
 
-In **3D Object Lab**, type your own description and choose **Create with local AI**
-or **Use ChatGPT…** to paste a reply. Inspect and rotate the result. Save DXF or
+In **3D Object Lab**, use **Choose model…** to select your GGUF if needed.
+In **Design**, try `Create a red sports car.` Choose **Create with local AI**
+or **Use ChatGPT…** to paste a reply. Check the Design tab, then replace the
+instruction with `Remove the roof.` Look for **Apply with local AI**.
+Try `Make only the seats beige.` then `Put the roof back.` as separate edits.
+**Design** fits cars and houses using built-in geometry rules. Select
+**Freeform** for experimental AI-selected shapes and connections on any object.
+For raw geometry choose **Custom** with **Auto-fit houses** disabled, or use
+a benchmark. **New object** clears the preview and shows all
+saved replies in **History** for later editing. Save DXF or
 OBJ for surface geometry in millimeters with Z up. The lab saves prompts,
 replies and test results in `object_results.jsonl` in the same data folder.
 
 Personal data lives in `%LOCALAPPDATA%\AI_MCP_Game` (fallback
 `~/.ai_mcp_game/AI_MCP_Game`). The folder contains `selection.json`,
-`mission_results.jsonl` and `llama-server.log` after use. Source installations
+`object_selection.json`, `mission_results.jsonl` and `llama-server.log` after use. Source installations
 import the old `mission_results.jsonl` beside `app.py` on first launch when the
 new history is absent. To move older scores to another PC before collecting new
 ones, copy the old history file into that PC's data folder. Keep local history,
